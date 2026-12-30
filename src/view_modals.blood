@@ -198,12 +198,6 @@ pub fn draw_modals(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
                     v.scroll("s_scroll", ui.Box { h: .Fixed { pt: 480.0 } }) { mut v =>
                         v.col("s_body", ui.Box { gap: 12.0 }) { mut v =>
                             let blood_pal = skin_palette(.Blood)
-                            let blood_sw = v.style(ui.Style {
-                                bg: .Some(blood_pal.paper)
-                                border_w: 1.5
-                                border: .Some(blood_pal.accent)
-                                radius: 5.0
-                            })
                             let blood_badge = v.style(ui.Style {
                                 bg: .Some(blood_pal.accent)
                                 color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
@@ -214,7 +208,7 @@ pub fn draw_modals(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
                             v.text("sec_blood", "BLOOD EDITION SIGNATURE SKIN", sec_st)
                             v.row("sk_blood", ui.Box { style: if s.skin == .Blood { tile_on } else { tile_off }, align: .Center, gap: 10.0 }) { mut v =>
                                 v.on_click(.SetSkin { skin: .Blood })
-                                v.rect("sw", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: blood_sw })
+                                draw_papel_blood_icon("blood_skin_icon", 24.0, mut v)
                                 v.col("blood_meta", ui.Box { gap: 1.0 }) { mut v =>
                                     v.text("nm", blood_pal.name, t_lbl)
                                     v.text("bl", blood_pal.blurb, sub_st)

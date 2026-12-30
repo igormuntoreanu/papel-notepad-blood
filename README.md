@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/icons/papel-blood.svg" width="76" alt="Papel Notepad (Blood) icon" />
+</p>
+
 # Papel Notepad — Blood Edition (`papel-notepad-blood`)
 
 A native, GPU-accelerated desktop notepad rebuilt **100% in the [Blood programming language](https://blood-lang.org)** (`v0.0.28`), forked from [papel-notepad](https://github.com/igormuntoreanu/papel-notepad).
@@ -39,7 +43,7 @@ blood test
 On Arch / CachyOS, installing the release package `papel-blood-*.pkg.tar.zst` bundles `libwgpu_native.so` automatically:
 
 ```bash
-sudo pacman -U papel-blood-0.9.2-1-x86_64.pkg.tar.zst
+sudo pacman -U papel-blood-0.9.3-1-x86_64.pkg.tar.zst
 papel-blood
 ```
 

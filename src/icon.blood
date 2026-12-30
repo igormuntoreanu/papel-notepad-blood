@@ -1,0 +1,118 @@
+namespace papel
+
+// Pure-Blood GPU vector rendering of the Papel Blood UX icon (torn obsidian-oxblood
+// sheet, luminous crimson binding spine, folded ruby dog-ear, and crimson blood drop).
+
+fn pt_s(x: f32, y: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * s, y * s)
+}
+
+fn fill_quad(
+    mut c: ui.canvas.Ctx,
+    p0: ui.canvas.Pt,
+    p1: ui.canvas.Pt,
+    p2: ui.canvas.Pt,
+    p3: ui.canvas.Pt,
+    c0: ui.Color,
+    c1: ui.Color,
+    c2: ui.Color,
+    c3: ui.Color,
+) {
+    c.tri(p0, p1, p2, c0, c1, c2, 0u32)
+    c.tri(p0, p2, p3, c0, c2, c3, 0u32)
+}
+
+fn paint_papel_blood_mark(mut c: ui.canvas.Ctx, size_pt: f32) {
+    let s = size_pt / 32.0
+
+    let border_col = ui.Color.srgb(124u8, 35u8, 54u8, 1.0)
+    let sheet_top = ui.Color.srgb(42u8, 16u8, 24u8, 1.0)
+    let sheet_bot = ui.Color.srgb(18u8, 6u8, 10u8, 1.0)
+
+    // Outer garnet border frame behind sheet body
+    fill_quad(
+        mut c,
+        pt_s(9.4, 2.0, s), pt_s(24.7, 2.0, s), pt_s(24.7, 26.8, s), pt_s(9.4, 26.8, s),
+        border_col, border_col, border_col, border_col,
+    )
+    fill_quad(
+        mut c,
+        pt_s(24.5, 7.2, s), pt_s(30.0, 7.2, s), pt_s(30.0, 26.8, s), pt_s(24.5, 26.8, s),
+        border_col, border_col, border_col, border_col,
+    )
+    c.tri_solid(pt_s(24.5, 2.0, s), pt_s(30.0, 7.5, s), pt_s(24.5, 7.5, s), border_col, 0u32)
+
+    // Inner obsidian-oxblood paper sheet
+    fill_quad(
+        mut c,
+        pt_s(10.0, 2.9, s), pt_s(24.4, 2.9, s), pt_s(24.4, 26.0, s), pt_s(10.0, 26.0, s),
+        sheet_top, sheet_top, sheet_bot, sheet_bot,
+    )
+    fill_quad(
+        mut c,
+        pt_s(24.2, 7.6, s), pt_s(29.1, 7.6, s), pt_s(29.1, 26.0, s), pt_s(24.2, 26.0, s),
+        sheet_top, sheet_top, sheet_bot, sheet_bot,
+    )
+
+    // Torn bottom teeth (4 crisp zig-zag teeth along the paper edge)
+    let teeth_x: [f32; 4] = [12.4, 17.2, 22.0, 26.8]
+    for tx in teeth_x {
+        c.tri_solid(pt_s(tx - 2.4, 25.8, s), pt_s(tx + 2.4, 25.8, s), pt_s(tx, 28.4, s), border_col, 0u32)
+        c.tri_solid(pt_s(tx - 1.9, 25.7, s), pt_s(tx + 1.9, 25.7, s), pt_s(tx, 27.6, s), sheet_bot, 0u32)
+    }
+
+    // Folded top-right dog-ear in ruby crimson
+    let fold_hi = ui.Color.srgb(232u8, 42u8, 68u8, 1.0)
+    let fold_lo = ui.Color.srgb(162u8, 22u8, 44u8, 1.0)
+    c.tri(pt_s(24.5, 2.5, s), pt_s(29.5, 7.5, s), pt_s(24.5, 7.5, s), fold_hi, fold_hi, fold_lo, 0u32)
+
+    // Signature crimson blood drop centered on the dark sheet
+    let drop_top = ui.Color.srgb(255u8, 76u8, 98u8, 1.0)
+    let drop_mid = ui.Color.srgb(220u8, 30u8, 54u8, 1.0)
+    let drop_bot = ui.Color.srgb(142u8, 14u8, 32u8, 1.0)
+    let cx = 19.6
+    let cy = 17.5
+    let rx = 4.3
+    let ry = 4.3
+    // Upper pointed tip of droplet
+    c.tri(pt_s(cx, 9.2, s), pt_s(cx - rx * 0.94, cy - 0.8, s), pt_s(cx, cy, s), drop_top, drop_mid, drop_mid, 0u32)
+    c.tri(pt_s(cx, 9.2, s), pt_s(cx, cy, s), pt_s(cx + rx * 0.94, cy - 0.8, s), drop_top, drop_mid, drop_mid, 0u32)
+    // Smooth lower rounded bulb (8 fan wedges)
+    let bx: [f32; 9] = [-0.94, -1.0, -0.84, -0.46, 0.0, 0.46, 0.84, 1.0, 0.94]
+    let by: [f32; 9] = [-0.18, 0.12, 0.56, 0.90, 1.0, 0.90, 0.56, 0.12, -0.18]
+    for i in 0..8u64 {
+        let p1 = pt_s(cx + bx[i] * rx, cy + by[i] * ry, s)
+        let p2 = pt_s(cx + bx[i + 1u64] * rx, cy + by[i + 1u64] * ry, s)
+        let edge_c = if i >= 2u64 && i <= 5u64 { drop_bot } else { drop_mid }
+        c.tri(pt_s(cx, cy, s), p1, p2, drop_mid, edge_c, edge_c, 0u32)
+    }
+    // Glossy specular sheen stroke on left curve of blood drop
+    let sheen_st = ui.canvas.StrokeStyle.plain(ui.Color.srgb(255u8, 218u8, 224u8, 0.78))
+    c.quad_bezier(pt_s(17.7, 15.6, s), pt_s(17.0, 17.3, s), pt_s(17.7, 18.9, s), sheen_st)
+
+    // Luminous Blood crimson binding spine on the left
+    let spine_top = ui.Color.srgb(244u8, 44u8, 68u8, 1.0)
+    let spine_bot = ui.Color.srgb(154u8, 14u8, 34u8, 1.0)
+    fill_quad(
+        mut c,
+        pt_s(5.4, 2.0, s), pt_s(10.2, 2.0, s), pt_s(10.2, 27.6, s), pt_s(5.4, 27.4, s),
+        spine_top, spine_top, spine_bot, spine_bot,
+    )
+    let spine_hi = ui.Color.srgb(255u8, 134u8, 150u8, 0.50)
+    let spine_hi_fade = ui.Color.srgb(255u8, 134u8, 150u8, 0.0)
+    fill_quad(
+        mut c,
+        pt_s(5.4, 2.0, s), pt_s(7.2, 2.0, s), pt_s(7.2, 27.4, s), pt_s(5.4, 27.4, s),
+        spine_hi, spine_hi_fade, spine_hi_fade, spine_hi,
+    )
+    // Vertical groove separating spine and sheet
+    let groove = ui.canvas.StrokeStyle.plain(ui.Color.srgb(12u8, 3u8, 6u8, 0.80))
+    c.line(pt_s(10.2, 2.1, s), pt_s(10.2, 27.5, s), groove)
+}
+
+/// Renders the signature Papel Blood vector mark natively on the GPU.
+pub fn draw_papel_blood_icon(key: str, size_pt: f32, mut v: ui.View<Msg>) {
+    v.canvas_static(key, ui.Size { w: size_pt, h: size_pt }, |mut c| {
+        paint_papel_blood_mark(mut c, size_pt)
+    })
+}

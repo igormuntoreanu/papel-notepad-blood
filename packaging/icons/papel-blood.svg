@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Papel Notepad (Blood)">
+  <defs>
+    <!-- Deep obsidian-oxblood paper sheet gradient -->
+    <linearGradient id="sheetGrad" x1="0" y1="0" x2="0.15" y2="1">
+      <stop offset="0%" stop-color="#281017"/>
+      <stop offset="55%" stop-color="#1B0A10"/>
+      <stop offset="100%" stop-color="#12060A"/>
+    </linearGradient>
+    <!-- Luminous Blood crimson binding spine -->
+    <linearGradient id="spineGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F22C44"/>
+      <stop offset="52%" stop-color="#D41932"/>
+      <stop offset="100%" stop-color="#960E20"/>
+    </linearGradient>
+    <!-- Spine specular left highlight -->
+    <linearGradient id="spineSheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF8292" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#FF8292" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Folded top-right dog-ear gradient -->
+    <linearGradient id="foldGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#A6172D"/>
+      <stop offset="100%" stop-color="#E62843"/>
+    </linearGradient>
+    <!-- Signature Blood drop emblem gradient -->
+    <linearGradient id="dropGrad" x1="0.3" y1="0" x2="0.7" y2="1">
+      <stop offset="0%" stop-color="#FF4B62"/>
+      <stop offset="48%" stop-color="#DC1E36"/>
+      <stop offset="100%" stop-color="#8C0D1E"/>
+    </linearGradient>
+    <!-- Soft inner crimson glow behind the drop -->
+    <radialGradient id="dropGlow" cx="50%" cy="56%" r="50%">
+      <stop offset="0%" stop-color="#DC1E36" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#DC1E36" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Subtle dark drop shadow beneath the torn sheet -->
+  <path
+    d="M6.3 3.7 H25.3 L29.6 8.0 V27.2 L27.2 26.2 L24.8 28.1 L22.4 26.4 L20.0 28.3 L17.6 26.5 L15.2 28.2 L12.8 26.4 L10.6 27.9 L6.3 27.7 Z"
+    fill="#090204"
+    fill-opacity="0.34"
+  />
+
+  <!-- Obsidian-oxblood torn paper sheet (exact Papel silhouette) -->
+  <path
+    d="M9.8 2.5 H24.5 L29.5 7.5 V26.8 L27.1 25.8 L24.7 27.7 L22.3 26.0 L19.9 27.9 L17.5 26.1 L15.1 27.8 L12.7 26.0 L10.3 27.5 L9.8 27.3 Z"
+    fill="url(#sheetGrad)"
+    stroke="#7C2336"
+    stroke-width="0.82"
+    stroke-linejoin="round"
+  />
+
+  <!-- Subtle top paper highlight & ambient crimson glow -->
+  <line x1="10.4" y1="2.95" x2="24.2" y2="2.95" stroke="#B03850" stroke-opacity="0.35" stroke-width="0.35"/>
+  <circle cx="19.6" cy="15.8" r="6.8" fill="url(#dropGlow)"/>
+
+  <!-- Minimal Blood drop emblem -->
+  <path
+    d="M19.6 9.1 C19.6 9.1 15.3 14.3 15.3 17.5 C15.3 19.9 17.2 21.8 19.6 21.8 C22.0 21.8 23.9 19.9 23.9 17.5 C23.9 14.3 19.6 9.1 19.6 9.1 Z"
+    fill="url(#dropGrad)"
+    stroke="#FF6B7E"
+    stroke-opacity="0.36"
+    stroke-width="0.42"
+  />
+  <!-- Glossy specular highlight on the drop -->
+  <path
+    d="M17.6 15.5 C17.1 16.6 17.0 17.9 17.6 19.0"
+    fill="none"
+    stroke="#FFD8DE"
+    stroke-opacity="0.74"
+    stroke-width="0.88"
+    stroke-linecap="round"
+  />
+
+  <!-- Subtle shadow under folded corner -->
+  <path d="M24.5 7.5 L29.5 7.5 L29.5 9.1 L23.9 8.1 Z" fill="#0A0205" fill-opacity="0.45"/>
+
+  <!-- Folded top-right dog-ear in ruby crimson -->
+  <path
+    d="M24.5 2.5 L29.5 7.5 H25.3 C24.85 7.5 24.5 7.15 24.5 6.7 Z"
+    fill="url(#foldGrad)"
+    stroke="#FF6A7E"
+    stroke-opacity="0.48"
+    stroke-width="0.38"
+    stroke-linejoin="round"
+  />
+
+  <!-- Thick luminous Blood-crimson binding spine on the left (clean flat-bound edge) -->
+  <path
+    d="M5.5 2.1 H10.2 V27.6 L7.8 27.5 L5.5 27.3 Z"
+    fill="url(#spineGrad)"
+  />
+  <path
+    d="M5.5 2.1 H7.1 V27.4 L5.5 27.3 Z"
+    fill="url(#spineSheen)"
+  />
+  <!-- Crisp top rim on spine and groove separating spine from sheet -->
+  <line x1="5.6" y1="2.3" x2="10.1" y2="2.3" stroke="#FF8A9A" stroke-opacity="0.55" stroke-width="0.38"/>
+  <line x1="10.2" y1="2.2" x2="10.2" y2="27.5" stroke="#0C0306" stroke-opacity="0.75" stroke-width="0.65"/>
+</svg>

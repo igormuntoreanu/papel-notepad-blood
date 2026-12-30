@@ -66,14 +66,15 @@ jobs:
       - name: Package Linux tarball and Arch .pkg.tar.zst
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.2"; fi
+          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.3"; fi
           mkdir -p dist
 
-          # Portable Linux tarball (binary + bundled libwgpu_native.so + desktop file)
-          mkdir -p stage-tar/papel-blood
+          # Portable Linux tarball (binary + bundled libwgpu_native.so + desktop file + Blood UX icons)
+          mkdir -p stage-tar/papel-blood/icons
           cp papel-blood stage-tar/papel-blood/
           cp /usr/local/lib/libwgpu_native.so stage-tar/papel-blood/
           cp packaging/linux/papel-blood.desktop stage-tar/papel-blood/
+          cp packaging/icons/papel-blood.svg packaging/icons/papel-blood.png stage-tar/papel-blood/icons/
           cat > stage-tar/papel-blood/run.sh <<'EOF'
           #!/bin/sh
           DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -83,11 +84,17 @@ jobs:
           chmod +x stage-tar/papel-blood/run.sh
           tar -czf "dist/papel-blood-${VER}-linux-x86_64.tar.gz" -C stage-tar papel-blood
 
-          # Arch / CachyOS package (.pkg.tar.zst)
-          mkdir -p pkgroot/usr/bin pkgroot/usr/local/lib pkgroot/usr/share/applications
+          # Arch / CachyOS package (.pkg.tar.zst) with hicolor SVG + PNG desktop icons
+          mkdir -p pkgroot/usr/bin pkgroot/usr/local/lib pkgroot/usr/share/applications pkgroot/usr/share/pixmaps pkgroot/usr/share/icons/hicolor/scalable/apps
           cp papel-blood pkgroot/usr/bin/papel-blood
           cp /usr/local/lib/libwgpu_native.so pkgroot/usr/local/lib/libwgpu_native.so
           cp packaging/linux/papel-blood.desktop pkgroot/usr/share/applications/papel-blood.desktop
+          cp packaging/icons/papel-blood.svg pkgroot/usr/share/icons/hicolor/scalable/apps/papel-blood.svg
+          cp packaging/icons/papel-blood-256.png pkgroot/usr/share/pixmaps/papel-blood.png
+          for sz in 16 24 32 48 64 128 256 512; do
+            mkdir -p "pkgroot/usr/share/icons/hicolor/${sz}x${sz}/apps"
+            cp "packaging/icons/papel-blood-${sz}.png" "pkgroot/usr/share/icons/hicolor/${sz}x${sz}/apps/papel-blood.png"
+          done
           chmod 755 pkgroot/usr/bin/papel-blood pkgroot/usr/local/lib/libwgpu_native.so
           SIZE=$(du -sb pkgroot | awk '{print $1}')
           NOW=$(date +%s)
@@ -139,11 +146,30 @@ jobs:
       - name: Build native Metal binary and package
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.2"; fi
+          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.3"; fi
           blood build papel.main -o papel-blood
-          mkdir -p dist stage-mac/papel-blood
-          cp papel-blood stage-mac/papel-blood/
-          tar -czf "dist/papel-blood-${VER}-macos-arm64.tar.gz" -C stage-mac papel-blood
+          mkdir -p dist "stage-mac/Papel Blood.app/Contents/MacOS" "stage-mac/Papel Blood.app/Contents/Resources"
+          cp papel-blood "stage-mac/Papel Blood.app/Contents/MacOS/papel-blood"
+          cp packaging/icons/papel-blood.icns "stage-mac/Papel Blood.app/Contents/Resources/papel-blood.icns"
+          cat > "stage-mac/Papel Blood.app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Papel Blood</string>
+            <key>CFBundleDisplayName</key><string>Papel Notepad (Blood)</string>
+            <key>CFBundleIdentifier</key><string>com.igormuntoreanu.papel-blood</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>papel-blood</string>
+            <key>CFBundleIconFile</key><string>papel-blood</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          cp papel-blood stage-mac/papel-blood
+          tar -czf "dist/papel-blood-${VER}-macos-arm64.tar.gz" -C stage-mac "Papel Blood.app" papel-blood
           ls -lh dist/
 
       - uses: actions/upload-artifact@v4
@@ -178,9 +204,9 @@ jobs:
           blood test
           blood build papel.main -o papel-blood.exe
           $ver = "${env:GITHUB_REF_NAME}" -replace '^v', ''
-          if (-not $ver -or $ver -eq 'main') { $ver = '0.9.2' }
+          if (-not $ver -or $ver -eq 'main') { $ver = '0.9.3' }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path papel-blood.exe, README.md -DestinationPath "dist\papel-blood-${ver}-windows-x86_64.zip" -Force
+          Compress-Archive -Path papel-blood.exe, packaging\icons\papel-blood.ico, README.md -DestinationPath "dist\papel-blood-${ver}-windows-x86_64.zip" -Force
           Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
@@ -207,4 +233,4 @@ jobs:
           gh release create "$TAG" release-files/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Papel Blood ${TAG}" \
-            --notes "Native GPU-accelerated Papel Notepad rebuilt 100% in the Blood programming language (v0.0.28). Includes Linux x86_64 (Arch/CachyOS .pkg.tar.zst + portable .tar.gz with bundled wgpu-native), macOS arm64 (Metal), and Windows x86_64 (D3D12)."
+            --notes "Native GPU-accelerated Papel Notepad rebuilt 100% in the Blood programming language (v0.0.28). Features the Blood-style Papel UX icon (GPU vector header mark, Linux hicolor SVG/PNG icons, macOS .app bundle with .icns, and Windows embedded .ico) and the signature Blood paper skin."
