@@ -1,0 +1,336 @@
+namespace papel
+
+// Focus view: collapsible sheet rail, paper header, 3-group toolbar, Find bar, and per-line editor.
+
+fn style_name_of(code: u8) -> str {
+    match code {
+        1u8 => "Title"
+        2u8 => "Subtitle"
+        3u8 => "Heading"
+        4u8 => "Subheading"
+        _ => "Body"
+    }
+}
+
+fn font_name_of(code: u8) -> str {
+    match code {
+        1u8 => "Sans"
+        2u8 => "Semibold"
+        _ => "Mono"
+    }
+}
+
+fn align_name_of(code: u8) -> str {
+    match code {
+        1u8 => "Center"
+        2u8 => "Right"
+        _ => "Left"
+    }
+}
+
+fn line_font_for(zoom_pt: u64, style_code: u8, font_code: u8) -> ui.Font {
+    let base = zoom_pt.to_f32()
+    let sz = match style_code {
+        1u8 => base + 12.0
+        2u8 => base + 8.0
+        3u8 => base + 5.0
+        4u8 => base + 2.0
+        _ => base
+    }
+    let face = if style_code == STYLE_TITLE || style_code == STYLE_SUBTITLE || style_code == STYLE_HEADING {
+        ui.FACE_SEMIBOLD
+    } else if font_code == FONT_SANS {
+        ui.FACE_REGULAR
+    } else if font_code == FONT_SEMIBOLD {
+        ui.FACE_SEMIBOLD
+    } else {
+        ui.FACE_MONO
+    }
+    ui.Font.sized(sz, face)
+}
+
+fn line_align_for(code: u8) -> ui.TextAlign {
+    match code {
+        1u8 => .Center
+        2u8 => .Right
+        _ => .Left
+    }
+}
+
+pub fn draw_focus(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
+    v.row("focus", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        // Collapsible left sheet rail (always shows all sorted sheets so new notes stay visible!)
+        if !s.side_collapsed {
+            let rail_st = v.style(ui.Style {
+                pad: ui.Insets.xy(2.0, 2.0)
+            })
+            let all_idx = all_sorted_indices(s)
+            v.scroll("side", ui.Box { w: .Fixed { pt: 230.0 }, h: .Fill, style: rail_st }) { mut v =>
+                v.col("side_list", ui.Box { gap: 8.0 }) { mut v =>
+                    for pos in 0..all_idx.len() {
+                        let flags = CardFlags { is_first: pos == 0u64, is_last: pos + 1u64 == all_idx.len(), compact: true }
+                        draw_board_card(s, pal, all_idx[pos], flags, mut v)
+                    }
+                }
+            }
+        }
+
+        // Main paper sheet
+        if active_note_idx(s) is .Some(idx) {
+            draw_sheet(s, pal, idx, mut v)
+        } else {
+            draw_empty_board(pal, "A blank sheet.", "Create a new sheet to start writing.", "New sheet", .NewNote, mut v)
+        }
+    }
+}
+
+fn draw_sheet(s: AppState, pal: SkinPalette, idx: u64, mut v: ui.View<Msg>) {
+    let n = s.notes[idx]
+    let cur_line_idx = if n.active_line < n.lines.len() { n.active_line } else { 0u64 }
+    let cur_style = if !n.lines.is_empty() { n.lines[cur_line_idx].style } else { STYLE_BODY }
+    let cur_font = if !n.lines.is_empty() { n.lines[cur_line_idx].font } else { FONT_MONO }
+    let cur_align = if !n.lines.is_empty() { n.lines[cur_line_idx].align } else { ALIGN_LEFT }
+
+    let sheet_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        border_w: 1.0
+        border: .Some(pal.border)
+        radius: 6.0
+        clip_children: true
+        shadow_blur: 10.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.14
+    })
+    let header_st = v.style(ui.Style {
+        bg: .Some(pal.paper_2)
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.xy(16.0, 10.0)
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.08))
+        border_w: 1.0
+        border: .Some(pal.border)
+        color: .Some(pal.ink)
+        radius: 5.0
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    let btn_on_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.16))
+        color: .Some(pal.accent_deep)
+        border_w: 1.0
+        border: .Some(pal.accent)
+        radius: 5.0
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+    })
+    let path_st = v.style(ui.Style {
+        color: .Some(pal.muted)
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+    })
+    let save_pill_st = v.style(ui.Style {
+        bg: .Some(if n.dirty { ui.Color.over_srgb(pal.paper, pal.accent, 0.16) } else { ui.Color.over_srgb(pal.paper, pal.ink, 0.07) })
+        color: .Some(if n.dirty { pal.accent_deep } else { pal.muted })
+        radius: 99.0
+        pad: ui.Insets.xy(9.0, 3.0)
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    let danger_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.14))
+        hover_bg: .Some(pal.accent)
+        color: .Some(pal.accent_deep)
+        hover_color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
+        radius: 5.0
+        pad: ui.Insets.xy(9.0, 4.0)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+
+    v.col("sheet", ui.Box { h: .Fill, style: sheet_st }) { mut v =>
+        // Sheet top chrome: title row + path + 3-group toolbar + optional Find bar
+        v.col("sheet_head", ui.Box { style: header_st, gap: 8.0 }) { mut v =>
+            v.row("title_row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("toggle_side", if s.side_collapsed { "»" } else { "«" }, if !s.side_collapsed { btn_on_st } else { btn_st }, .ToggleSide)
+                v.button_styled("sheet_board", "Board", btn_st, .GoBoard)
+                if s.renaming_id == n.id {
+                    let ren_st = v.style(ui.Style {
+                        bg: .Some(pal.field)
+                        border_w: 1.0
+                        border: .Some(pal.accent)
+                        color: .Some(pal.ink)
+                        radius: 5.0
+                        pad: ui.Insets.xy(8.0, 4.0)
+                        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+                    })
+                    v.field(
+                        "sheet_ren",
+                        "Sheet name",
+                        s.rename_buf,
+                        ui.FieldSpec { w: .Fixed { pt: 340.0 }, h: .Fixed { pt: 30.0 }, style: ren_st },
+                        |move val| Msg.RenameInput { value: move val },
+                    )
+                    v.on_key(.Enter, ui.Mods {}, .CommitRename)
+                    v.on_key(.Escape, ui.Mods {}, .CancelRename)
+                } else {
+                    v.text("sheet_title", ellipsize(n.title, 48u64), title_st)
+                    v.on_click(.StartSheetRename)
+                }
+                v.space()
+                v.text("save_pill", if n.dirty { "Unsaved" } else { "Saved" }, save_pill_st)
+            }
+
+            if !s.folder_path.is_empty() {
+                let fname = if !n.disk_name.is_empty() { n.disk_name.clone() } else { safe_filename(n.title, "papel") }
+                let full_path = std.path.join(s.folder_path, fname)
+                v.text("sheet_path", ellipsize(full_path, 96u64), path_st)
+            }
+
+            // 3-Group Toolbar (Compose | Lists & Insert | Document)
+            v.row("tools_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.button_styled("st_btn", style_name_of(cur_style), btn_st, .CycleLineStyle)
+                v.button_styled("fn_btn", font_name_of(cur_font), btn_st, .CycleLineFont)
+                v.button_styled("al_btn", align_name_of(cur_align), btn_st, .CycleLineAlign)
+
+                v.button_styled("lst_chk", "[ ] Check", btn_st, .ApplyList { kind: .Check })
+                v.button_styled("lst_bul", "• Bullet", btn_st, .ApplyList { kind: .Bullet })
+                v.button_styled("lst_num", "1. List", btn_st, .ApplyList { kind: .Dot })
+                v.button_styled("chk_mv", "Checked ↓", btn_st, .MoveCheckedBottom)
+                v.button_styled("chk_clr", "Clear ✓", btn_st, .ClearChecked)
+                v.button_styled("ins_dt", "Date", btn_st, .InsertDate { eu: false })
+
+                v.space()
+
+                v.button_styled("undo_btn", "Undo", btn_st, .Undo)
+                v.button_styled("redo_btn", "Redo", btn_st, .Redo)
+                v.button_styled("find_btn", "Find", if s.find_open { btn_on_st } else { btn_st }, .ToggleFind)
+                v.button_styled("zm_out", "A-", btn_st, .ZoomDelta { delta: -1i64 })
+                v.button_styled("zm_in", "A+", btn_st, .ZoomDelta { delta: 1i64 })
+                v.button_styled("save_btn", "Save", btn_on_st, .SaveActive)
+                v.button_styled("md_btn", ".md", btn_st, .ExportMarkdown)
+                v.button_styled("tpl_btn", "Tpl", btn_st, .SaveAsTemplate)
+                v.button_styled("hist_btn", "Hist", btn_st, .OpenHistoryFor { id: n.id.clone() })
+                v.button_styled("del_btn", "Bin", danger_st, .DeleteNote { id: n.id.clone() })
+            }
+
+            // Optional Find & Replace bar (adds below toolbar — never replaces it!)
+            if s.find_open {
+                let f_in_st = v.style(ui.Style {
+                    bg: .Some(pal.field)
+                    border_w: 1.0
+                    border: .Some(pal.border)
+                    color: .Some(pal.ink)
+                    radius: 5.0
+                    pad: ui.Insets.xy(8.0, 4.0)
+                    font: ui.Font.sized(12.5, ui.FACE_MONO)
+                })
+                let total_hits = count_matches_ci(note_plain_text(n), s.find_query)
+                let cnt_st = v.style(ui.Style { color: .Some(pal.accent_deep), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+                v.row("find_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.field(
+                        "find_q",
+                        "Find in sheet",
+                        s.find_query,
+                        ui.FieldSpec { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 28.0 }, style: f_in_st },
+                        |move val| Msg.FindQueryChanged { value: move val },
+                    )
+                    v.text("find_cnt", "${total_hits} hits", cnt_st)
+                    v.field(
+                        "repl_q",
+                        "Replace with",
+                        s.replace_text,
+                        ui.FieldSpec { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 28.0 }, style: f_in_st },
+                        |move val| Msg.ReplaceTextChanged { value: move val },
+                    )
+                    v.button_styled("repl_all", "Replace all", btn_st, .ReplaceAllInSheet)
+                    v.space()
+                    v.button_styled("find_close", "×", btn_st, .CloseFind)
+                }
+            }
+        }
+
+        // Scrollable Paper Page: Per-line GPU native editor with clickable checkboxes!
+        let page_st = v.style(ui.Style {
+            bg: .Some(pal.paper)
+            pad: ui.Insets.xy(28.0, 20.0)
+        })
+        let active_row_bg = ui.Color.over_srgb(pal.paper, pal.accent, 0.05)
+        let match_row_bg = ui.Color.over_srgb(pal.paper, ui.Color.srgb(242u8, 201u8, 76u8, 1.0), 0.28)
+
+        v.scroll("page", ui.Box { h: .Fill, style: page_st }) { mut v =>
+            v.col("lines", ui.Box { gap: 3.0 }) { mut v =>
+                for li in 0..n.lines.len() {
+                    let line = n.lines[li]
+                    let is_cur = li == cur_line_idx
+                    let has_find_hit = s.find_open && !s.find_query.is_empty() && count_matches_ci(line.field.value, s.find_query) > 0u64
+                    let has_search_hit = !s.search_active.is_empty() && count_matches_ci(line.field.value, s.search_active) > 0u64
+                    let row_bg: Option<ui.Color> = if has_find_hit || has_search_hit {
+                        .Some(match_row_bg)
+                    } else if is_cur {
+                        .Some(active_row_bg)
+                    } else {
+                        .None
+                    }
+                    let row_st = v.style(ui.Style {
+                        bg: row_bg
+                        radius: 4.0
+                        pad: ui.Insets.xy(6.0, 2.0)
+                    })
+                    let font = line_font_for(s.zoom_pt, line.style, line.font)
+                    let row_h = font.size_pt * 1.55 + 8.0
+                    let parsed_check: Option<bool> = if parse_list_line(line.field.value) is .Some(it) {
+                        if it.kind == .Check { .Some(it.checked) } else { .None }
+                    } else { .None }
+                    let text_col = if parsed_check == .Some(true) { pal.muted } else { pal.ink }
+                    let field_st = v.style(ui.Style {
+                        color: .Some(text_col)
+                        caret_ink: .Some(pal.accent)
+                        font: font
+                        text_align: .Some(line_align_for(line.align))
+                        pad: ui.Insets.xy(4.0, 3.0)
+                    })
+
+                    v.row_ix(li, ui.Box { style: row_st, align: .Center, gap: 6.0 }) { mut v =>
+                        if parsed_check is .Some(checked) {
+                            let chk_st = v.style(ui.Style {
+                                bg: .Some(if checked { pal.accent } else { pal.field })
+                                border_w: 1.5
+                                border: .Some(if checked { pal.accent } else { pal.ink_soft })
+                                color: .Some(ui.Color.srgb(255u8, 250u8, 245u8, 1.0))
+                                radius: 4.0
+                                font: ui.Font.sized(11.0, ui.FACE_BOLD)
+                            })
+                            v.button_box(
+                                "chk",
+                                if checked { "✓" } else { "" },
+                                .Fixed { pt: 18.0 },
+                                .Fixed { pt: 18.0 },
+                                chk_st,
+                                .LineToggleCheck { line_idx: li },
+                            )
+                        }
+                        v.text_field(
+                            "ed",
+                            "Line ${li + 1u64}",
+                            line.field,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: row_h }, style: field_st },
+                            |move ch| Msg.LineChanged { line_idx: li, change: move ch },
+                        )
+                        v.on_key(.Enter, ui.Mods {}, .LineEnter { line_idx: li })
+                        v.on_key(.Up, ui.Mods {}, .LineMoveFocus { line_idx: li, delta: -1i64 })
+                        v.on_key(.Down, ui.Mods {}, .LineMoveFocus { line_idx: li, delta: 1i64 })
+                        v.on_key(.Tab, ui.Mods {}, .LineTab { line_idx: li, outdent: false })
+                        v.on_key(.Tab, ui.Mods { shift: true }, .LineTab { line_idx: li, outdent: true })
+                        if li > 0u64 && line.field.selection.start() == 0u64 && line.field.selection.end() == 0u64 {
+                            v.on_key(.Backspace, ui.Mods {}, .LineMergeUp { line_idx: li })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

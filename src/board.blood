@@ -1,0 +1,188 @@
+namespace papel
+
+// Board sort modes, filtering, full-text search, and fuzzy Command Palette ranking.
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SortMode {
+    Recent
+    Title
+    Tab
+    Manual
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum BoardFilter {
+    All
+    Pinned
+    Tab { color: TabColor }
+}
+
+pub fn sort_slug(mode: SortMode) -> str {
+    match mode {
+        .Recent => "recent"
+        .Title => "title"
+        .Tab => "tab"
+        .Manual => "manual"
+    }
+}
+
+pub fn sort_from_slug(slug: str) -> SortMode {
+    match slug {
+        "title" => .Title
+        "tab" => .Tab
+        "manual" => .Manual
+        _ => .Recent
+    }
+}
+
+pub fn sort_label(mode: SortMode) -> str {
+    match mode {
+        .Recent => "Last edited"
+        .Title => "Title"
+        .Tab => "Tab colour"
+        .Manual => "Manual (drag)"
+    }
+}
+
+pub struct BoardCardKey {
+    pub index: u64
+    pub title: str
+    pub edited_s: i64
+    pub pinned: bool
+    pub tab: Option<TabColor>
+}
+
+fn tab_rank(tab: Option<TabColor>) -> u64 {
+    match tab {
+        .Some(.WaxRed) => 0u64
+        .Some(.Amber) => 1u64
+        .Some(.Blue) => 2u64
+        .Some(.Green) => 3u64
+        .Some(.Violet) => 4u64
+        .None => 99u64
+    }
+}
+
+fn compare_str_ci(a: str, b: str) -> std.Ordering {
+    let la = std.text.ascii_lower_str(a)
+    let lb = std.text.ascii_lower_str(b)
+    let min_len = if la.len() < lb.len() { la.len() } else { lb.len() }
+    for i in 0..min_len {
+        let ca = la.byte(i)
+        let cb = lb.byte(i)
+        if ca < cb { return .Less }
+        if ca > cb { return .Greater }
+    }
+    if la.len() < lb.len() { .Less }
+    else if la.len() > lb.len() { .Greater }
+    else { .Equal }
+}
+
+fn comes_before(a: BoardCardKey, b: BoardCardKey, mode: SortMode) -> bool {
+    // Pinned cards always sort ahead of unpinned cards.
+    if a.pinned != b.pinned { return a.pinned }
+    match mode {
+        .Recent => a.edited_s > b.edited_s
+        .Title => compare_str_ci(a.title, b.title) == .Less
+        .Tab => {
+            let ra = tab_rank(a.tab)
+            let rb = tab_rank(b.tab)
+            if ra != rb { return ra < rb }
+            a.edited_s > b.edited_s
+        }
+        .Manual => false
+    }
+}
+
+/// Returns indices sorted according to `mode` (with pinned sheets first), filtered by `filter`.
+pub fn visible_board_indices(cards: [BoardCardKey], mode: SortMode, filter: BoardFilter) -> Vec<u64> {
+    let ordered: Vec<BoardCardKey> = []
+    for c in cards {
+        let keep = match filter {
+            .All => true
+            .Pinned => c.pinned
+            .Tab { color } => c.tab == .Some(color)
+        }
+        if keep {
+            ordered.push(BoardCardKey {
+                index: c.index
+                title: c.title.clone()
+                edited_s: c.edited_s
+                pinned: c.pinned
+                tab: c.tab
+            })
+        }
+    }
+    // Stable insertion sort preserves manual order for ties.
+    let n = ordered.len()
+    let i: u64 = 1u64
+    while i < n {
+        let j = i
+        while j > 0u64 && comes_before(ordered[j], ordered[j - 1u64], mode) {
+            let tmp = BoardCardKey {
+                index: ordered[j].index
+                title: ordered[j].title.clone()
+                edited_s: ordered[j].edited_s
+                pinned: ordered[j].pinned
+                tab: ordered[j].tab
+            }
+            ordered[j] = BoardCardKey {
+                index: ordered[j - 1u64].index
+                title: ordered[j - 1u64].title.clone()
+                edited_s: ordered[j - 1u64].edited_s
+                pinned: ordered[j - 1u64].pinned
+                tab: ordered[j - 1u64].tab
+            }
+            ordered[j - 1u64] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    let out: Vec<u64> = []
+    for item in ordered { out.push(item.index) }
+    move out
+}
+
+/// Counts case-insensitive occurrences of `needle` inside `hay`.
+pub fn count_matches_ci(hay: str, needle: str) -> u64 {
+    let q = needle.trim()
+    if q.is_empty() { return 0u64 }
+    let lh = std.text.ascii_lower_str(hay)
+    let ln = std.text.ascii_lower_str(q)
+    let hits: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos + ln.len() <= lh.len() {
+        let found = lh.find_from(ln, pos) catch { NotFound => break }
+        hits += 1u64
+        pos = found + ln.len()
+    }
+    hits
+}
+
+/// Replaces all case-insensitive occurrences of `needle` with `repl`.
+pub fn replace_all_ci(hay: str, needle: str, repl: str, match_case: bool) -> (str, u64) {
+    if needle.is_empty() { return (hay.clone(), 0u64) }
+    let search_h = if match_case { hay.clone() } else { std.text.ascii_lower_str(hay) }
+    let search_n = if match_case { needle.clone() } else { std.text.ascii_lower_str(needle) }
+    let buf = std.bytes.Bytes.new()
+    let pos: u64 = 0u64
+    let count: u64 = 0u64
+    while pos + search_n.len() <= search_h.len() {
+        let found = search_h.find_from(search_n, pos) catch { NotFound => break }
+        buf.push_str(hay[pos..found])
+        buf.push_str(repl)
+        pos = found + search_n.len()
+        count += 1u64
+    }
+    buf.push_str(hay[pos..hay.len()])
+    let res = buf.to_str() catch { std.Malformed { .. } => hay.clone() }
+    (move res, count)
+}
+
+/// Scores a Command Palette candidate using Blood's `fuzzy` package (`.None` = no match).
+pub fn fuzzy_palette_score(query: str, label: str) -> Option<i64> {
+    let q = query.trim()
+    if q.is_empty() { return .Some(0i64) }
+    let m = fuzzy.Matcher.new(.Insensitive)
+    m.score_only(std.bytes.of_str(q).view_of(), std.bytes.of_str(label).view_of())
+}

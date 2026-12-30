@@ -1,0 +1,446 @@
+namespace papel
+
+// Header strip and Board card-grid view in native GPU Blood UI.
+
+pub fn draw_header(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
+    let strip_st = v.style(ui.Style {
+        bg: .Some(pal.strip)
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.xy(14.0, 8.0)
+    })
+    let brand_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(14.0, ui.FACE_BOLD)
+    })
+    let ver_st = v.style(ui.Style {
+        color: .Some(pal.muted)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_soft)
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+    })
+    let tool_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.strip, pal.ink, 0.04))
+        hover_bg: .Some(ui.Color.over_srgb(pal.strip, pal.ink, 0.10))
+        pressed_bg: .Some(ui.Color.over_srgb(pal.strip, pal.accent, 0.16))
+        color: .Some(pal.ink)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let active_tool_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.strip, pal.accent, 0.16))
+        hover_bg: .Some(ui.Color.over_srgb(pal.strip, pal.accent, 0.22))
+        color: .Some(pal.accent_deep)
+        border_w: 1.0
+        border: .Some(pal.accent)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let search_st = v.style(ui.Style {
+        bg: .Some(pal.field)
+        border_w: 1.0
+        border: .Some(pal.border)
+        color: .Some(pal.ink)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.strip, pal.accent, 0.16))
+        color: .Some(pal.ink)
+        radius: 99.0
+        pad: ui.Insets.xy(8.0, 3.0)
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+
+    let unsaved: u64 = 0u64
+    for n in s.notes { if n.dirty { unsaved += 1u64 } }
+
+    v.row("strip", ui.Box { style: strip_st, align: .Center, gap: 10.0 }) { mut v =>
+        v.text("brand", "PAPEL", brand_st)
+        v.text("ver", "(v0.9.2 Blood)", ver_st)
+
+        // Status readout: Ln/Col/Chars in Focus, sheet count on Board
+        if s.view == .Focus {
+            if active_note_idx(s) is .Some(idx) {
+                let n = s.notes[idx]
+                let ln = n.active_line + 1u64
+                let col = if n.active_line < n.lines.len() { n.lines[n.active_line].field.selection.caret + 1u64 } else { 1u64 }
+                let ch = char_count(note_lines_text(n).view_of())
+                v.text("status", "Ln ${ln}, Col ${col} · ${ch} chars", meta_st)
+            }
+        } else {
+            let suffix = if unsaved > 0u64 { " · ${unsaved} unsaved" } else { "" }
+            let unit = if s.notes.len() == 1u64 { "sheet" } else { "sheets" }
+            v.text("status", "${s.notes.len()} ${unit}${suffix}", meta_st)
+        }
+
+        // Strip search field
+        v.field(
+            "search",
+            "Search notes",
+            s.search_query,
+            ui.FieldSpec { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 28.0 }, style: search_st },
+            |move txt| Msg.SearchInput { value: move txt },
+        )
+        v.on_key(.Enter, ui.Mods {}, .SearchSubmit)
+
+        if !s.search_active.is_empty() {
+            let hits = filtered_board_indices(s).len()
+            v.button_styled("clear_search", "${hits} match · ×", pill_st, .SearchClear)
+        }
+
+        v.space()
+
+        v.button_styled("palette_btn", "⌘ Palette", tool_st, .OpenModal { modal: .Palette })
+        v.button_styled(
+            "board_btn",
+            "Board",
+            if s.view == .Board { active_tool_st } else { tool_st },
+            .GoBoard,
+        )
+        v.button_styled("new_btn", "+ New", tool_st, .NewNote)
+        v.button_styled("settings_btn", "Settings", tool_st, .OpenModal { modal: .Settings })
+    }
+}
+
+pub fn draw_board(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
+    let chip_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.06))
+        color: .Some(pal.ink)
+        border_w: 1.0
+        border: .Some(pal.border)
+        radius: 99.0
+        pad: ui.Insets.xy(11.0, 5.0)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    })
+    let chip_on_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.16))
+        color: .Some(pal.accent_deep)
+        border_w: 1.0
+        border: .Some(pal.accent)
+        radius: 99.0
+        pad: ui.Insets.xy(11.0, 5.0)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let sort_st = v.style(ui.Style {
+        color: .Some(pal.muted)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+
+    // Filter chips & quick template buttons
+    v.row("filters", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        v.button_styled(
+            "f_all",
+            "All (${s.notes.len()})",
+            if s.filter == .All { chip_on_st } else { chip_st },
+            .SetFilter { filter: .All },
+        )
+        v.button_styled(
+            "f_pin",
+            "Pinned",
+            if s.filter == .Pinned { chip_on_st } else { chip_st },
+            .SetFilter { filter: .Pinned },
+        )
+        for tab in ALL_TABS {
+            let f = BoardFilter.Tab { color: tab }
+            let on = s.filter == f
+            let dot_c = tab_color(tab)
+            let pill_st = v.style(ui.Style {
+                bg: .Some(if on { ui.Color.over_srgb(pal.paper, dot_c, 0.20) } else { pal.paper })
+                hover_bg: .Some(ui.Color.over_srgb(pal.paper, dot_c, 0.10))
+                border_w: 1.0
+                border: .Some(if on { dot_c } else { pal.border })
+                radius: 99.0
+                pad: ui.Insets.xy(10.0, 5.0)
+            })
+            let dot_st = v.style(ui.Style { bg: .Some(dot_c), radius: 99.0 })
+            let lbl_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+            v.row("ftab_${tab_slug(tab)}", ui.Box { w: .Hug, style: pill_st, align: .Center, gap: 6.0 }) { mut v =>
+                v.on_click(.SetFilter { filter: f })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
+                v.text("lbl", tab_name(tab), lbl_st)
+            }
+        }
+        v.space()
+        for ti in 0..s.templates.len() {
+            if ti >= 3u64 { break }
+            v.button_styled("tpl_${ti}", "+ ${ellipsize(s.templates[ti].name, 16u64)}", chip_st, .CreateFromTemplate { tpl_idx: ti })
+        }
+        v.text("sort_lbl", "Order: ${sort_label(s.sort)}", sort_st)
+    }
+
+    let visible = filtered_board_indices(s)
+    if s.notes.is_empty() {
+        draw_empty_board(pal, "A blank sheet.", "Create a new sheet or drop .papel files into ${s.folder_path}.", "New sheet", .NewNote, mut v)
+        return
+    }
+    if visible.is_empty() {
+        draw_empty_board(pal, "No matching sheets", "No cards match the active filter or search query.", "Show all sheets", .SetFilter { filter: .All }, mut v)
+        return
+    }
+
+    let tracks: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.scroll("board_scroll", ui.Box { h: .Fill }) { mut v =>
+        v.grid("board_grid", ui.Box { gap: 14.0, pad: ui.Insets.xy(2.0, 8.0) }, tracks) { mut v =>
+            for pos in 0..visible.len() {
+                let idx = visible[pos]
+                let flags = CardFlags { is_first: pos == 0u64, is_last: pos + 1u64 == visible.len(), compact: false }
+                draw_board_card(s, pal, idx, flags, mut v)
+            }
+        }
+    }
+}
+
+fn draw_empty_board(pal: SkinPalette, title: str, detail: str, cta: str, move action: Msg, mut v: ui.View<Msg>) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        border_w: 1.0
+        border: .Some(pal.border)
+        radius: 10.0
+        pad: ui.Insets.all(28.0)
+    })
+    let title_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(pal.ink_soft), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: .Some(pal.accent_deep)
+        color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
+        radius: 6.0
+        pad: ui.Insets.xy(16.0, 9.0)
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    })
+    v.col("empty_wrap", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("empty_card", ui.Box { w: .Fixed { pt: 420.0 }, style: box_st, gap: 10.0, align: .Center }) { mut v =>
+            v.text("h", title, title_st)
+            v.text("p", detail, sub_st)
+            v.button_styled("cta", cta, btn_st, move action)
+        }
+    }
+}
+
+@derive(Copy)
+pub struct CardFlags {
+    pub is_first: bool = false
+    pub is_last: bool = false
+    pub compact: bool = false
+}
+
+/// Renders one Board card (or compact sidebar card) with strict overflow containment (zero overflow!).
+pub fn draw_board_card(
+    s: AppState,
+    pal: SkinPalette,
+    idx: u64,
+    flags: CardFlags,
+    mut v: ui.View<Msg>,
+) {
+    let is_first = flags.is_first
+    let is_last = flags.is_last
+    let compact = flags.compact
+    let n = s.notes[idx]
+    let id = n.id.clone()
+    let is_active = s.view == .Focus && s.active_id == id
+    let texts = note_lines_text(n)
+    let words = word_count(texts.view_of())
+    let lines_n = texts.len()
+    let checks = checklist_stats(texts.view_of())
+    let preview = card_preview(texts.view_of(), if compact { 2u64 } else { 6u64 })
+    let edited = relative_time(n.edited_s, s.now_s)
+    let max_title_chars = if compact { 22u64 } else { 30u64 }
+    let max_file_chars = if compact { 14u64 } else { 22u64 }
+    let shown_title = ellipsize(n.title, max_title_chars)
+    let file_part = if !n.disk_name.is_empty() {
+        " · ${ellipsize(n.disk_name, max_file_chars)}"
+    } else { "" }
+    let pin_prefix = if n.pinned { "📌 " } else { "" }
+
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.02))
+        border_w: if is_active { 2.0 } else { 1.0 }
+        border: .Some(if is_active { pal.accent } else { pal.border })
+        radius: 6.0
+        clip_children: true
+        shadow_blur: 8.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.14
+    })
+    let head_pad = if compact { ui.Insets.xy(12.0, 9.0) } else { ui.Insets.xy(16.0, 12.0) }
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink)
+        font: ui.Font.sized(if compact { 13.5 } else { 15.5 }, ui.FACE_SEMIBOLD)
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(pal.ink_soft)
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+    })
+    let body_st = v.style(ui.Style {
+        bg: .Some(pal.paper_2)
+        pad: if compact { ui.Insets.xy(12.0, 7.0) } else { ui.Insets.xy(16.0, 11.0) }
+        clip_children: true
+    })
+    let prev_st = v.style(ui.Style {
+        color: .Some(if preview.is_empty() { pal.muted } else { pal.ink_soft })
+        font: ui.Font.sized(if compact { 12.0 } else { 13.0 }, ui.FACE_REGULAR)
+    })
+    let kpi_num_st = v.style(ui.Style {
+        color: .Some(pal.accent)
+        font: ui.Font.sized(22.0, ui.FACE_MEDIUM)
+    })
+    let kpi_lbl_st = v.style(ui.Style {
+        color: .Some(pal.muted)
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let check_pill_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.14))
+        color: .Some(pal.ink_soft)
+        radius: 99.0
+        pad: ui.Insets.xy(7.0, 2.0)
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    })
+    let more_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.08))
+        color: .Some(pal.ink_soft)
+        radius: 5.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        font: ui.Font.sized(13.0, ui.FACE_BOLD)
+    })
+    let dirty_st = v.style(ui.Style { bg: .Some(pal.accent), radius: 99.0 })
+
+    v.col("card_${id}", ui.Box { style: card_st }) { mut v =>
+        // Coloured card tab strip at the top edge
+        if n.tab is .Some(tc) {
+            let tab_st = v.style(ui.Style { bg: .Some(tab_color(tc)) })
+            v.rect("tab_bar", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: tab_st })
+        }
+
+        // Card header: title + single-line metadata + unsaved dot + menu button
+        v.row("head", ui.Box { pad: head_pad, align: .Start, gap: 6.0 }) { mut v =>
+            v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                if s.renaming_id == id && !compact {
+                    let ren_st = v.style(ui.Style {
+                        bg: .Some(pal.field)
+                        border_w: 1.0
+                        border: .Some(pal.accent)
+                        color: .Some(pal.ink)
+                        radius: 4.0
+                        pad: ui.Insets.xy(6.0, 3.0)
+                        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+                    })
+                    v.field(
+                        "rename_in",
+                        "Rename note",
+                        s.rename_buf,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: ren_st },
+                        |move val| Msg.RenameInput { value: move val },
+                    )
+                    v.on_key(.Enter, ui.Mods {}, .CommitRename)
+                    v.on_key(.Escape, ui.Mods {}, .CancelRename)
+                } else {
+                    v.text("title", shown_title, title_st)
+                    v.on_click(.OpenNote { id: id.clone() })
+                    v.on_key(.F { n: 2u8 }, ui.Mods {}, .StartCardRename { id: id.clone() })
+                }
+                v.text("sub", "${pin_prefix}${edited}${file_part}", sub_st)
+            }
+            if n.dirty {
+                v.rect("dirty", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dirty_st })
+            }
+            if !compact {
+                v.button_styled("more", "⋯", more_st, .ToggleCardMenu { id: id.clone() })
+            }
+        }
+
+        // Expandable inline card action bar when `⋯` is open
+        if !compact && s.card_menu_id == id {
+            draw_card_actions(s, pal, id.clone(), n.pinned, is_first, is_last, mut v)
+        }
+
+        // Card preview body (clicking opens the sheet)
+        v.col("body", ui.Box { style: body_st, min_h: if compact { 36.0 } else { 88.0 } }) { mut v =>
+            v.on_click(.OpenNote { id: id.clone() })
+            v.text("prev", if preview.is_empty() { "A blank sheet." } else { preview }, prev_st)
+        }
+
+        // Card footer (full board cards only)
+        if !compact {
+            v.row("foot", ui.Box { pad: ui.Insets.xy(16.0, 10.0), align: .Center, gap: 8.0 }) { mut v =>
+                v.on_click(.OpenNote { id: id.clone() })
+                v.text("w_num", "${words}", kpi_num_st)
+                v.text("w_lbl", if words == 1u64 { "word" } else { "words" }, kpi_lbl_st)
+                if checks.total > 0u64 {
+                    v.text("chk", "${checks.done}/${checks.total} done", check_pill_st)
+                }
+                v.space()
+                v.text("lines", "${lines_n} ${if lines_n == 1u64 { "line" } else { "lines" }}", kpi_lbl_st)
+            }
+        }
+    }
+}
+
+priv fn draw_card_actions(
+    s: AppState,
+    pal: SkinPalette,
+    id: str,
+    pinned: bool,
+    is_first: bool,
+    is_last: bool,
+    mut v: ui.View<Msg>,
+) {
+    let tray_st = v.style(ui.Style {
+        bg: .Some(pal.field)
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let act_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.08))
+        border_w: 1.0
+        border: .Some(pal.border)
+        color: .Some(pal.ink)
+        radius: 4.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    let danger_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.14))
+        hover_bg: .Some(pal.accent)
+        color: .Some(pal.accent_deep)
+        hover_color: .Some(ui.Color.srgb(255u8, 250u8, 245u8, 1.0))
+        radius: 4.0
+        pad: ui.Insets.xy(7.0, 3.0)
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+
+    v.col("actions_tray", ui.Box { style: tray_st, gap: 6.0 }) { mut v =>
+        v.row("act_r1", ui.Box { gap: 5.0 }) { mut v =>
+            v.button_styled("a_ren", "Rename", act_st, .StartCardRename { id: id.clone() })
+            v.button_styled("a_pin", if pinned { "Unpin" } else { "Pin" }, act_st, .TogglePin { id: id.clone() })
+            v.button_styled("a_dup", "Duplicate", act_st, .DuplicateNote { id: id.clone() })
+            v.button_styled("a_hist", "History", act_st, .OpenHistoryFor { id: id.clone() })
+        }
+        v.row("act_r2", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            v.button_styled("t_none", "∅", act_st, .SetCardTab { id: id.clone(), tab: .None })
+            for tab in ALL_TABS {
+                let sw_st = v.style(ui.Style {
+                    bg: .Some(tab_color(tab))
+                    radius: 99.0
+                })
+                v.button_box("t_${tab_slug(tab)}", "", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 }, sw_st, .SetCardTab { id: id.clone(), tab: .Some(tab) })
+            }
+            v.space()
+            if s.sort == .Manual {
+                if !is_first { v.button_styled("m_up", "←", act_st, .MoveCard { id: id.clone(), delta: -1i64 }) }
+                if !is_last { v.button_styled("m_dn", "→", act_st, .MoveCard { id: id.clone(), delta: 1i64 }) }
+            }
+            v.button_styled("a_del", "Bin", danger_st, .DeleteNote { id: id.clone() })
+        }
+    }
+}

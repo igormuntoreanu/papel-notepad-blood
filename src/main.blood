@@ -1,0 +1,58 @@
+namespace papel
+
+// Top-level Papel Notepad view composition, global shortcuts, and native GPU entry point.
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let pal = skin_palette(s.skin)
+    let root_st = v.style(ui.Style { bg: .Some(pal.desk) })
+    let body_st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 10.0) })
+
+    v.stack("root", ui.Box { h: .Fill, style: root_st }) { mut v =>
+        // Global keyboard shortcuts (work on both Board and Focus views!)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .HandleEscape)
+        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { ctrl: true }, .OpenModal { modal: .Palette })
+        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .OpenModal { modal: .Palette })
+        v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { ctrl: true }, .NewNote)
+        v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, .NewNote)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { ctrl: true }, .SaveActive)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .SaveActive)
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { ctrl: true }, .ToggleFind)
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, .ToggleFind)
+        v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { ctrl: true }, .ToggleSide)
+        v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, .ToggleSide)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { ctrl: true }, .Undo)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .Undo)
+        v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { ctrl: true }, .Redo)
+        v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .Redo)
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { ctrl: true }, .ZoomDelta { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { ctrl: true }, .ZoomDelta { delta: -1i64 })
+        v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { ctrl: true }, .ZoomReset)
+
+        v.col("shell", ui.Box { h: .Fill }) { mut v =>
+            draw_header(s, pal, mut v)
+            v.col("body", ui.Box { h: .Fill, style: body_st }) { mut v =>
+                match s.view {
+                    .Board => draw_board(s, pal, mut v)
+                    .Focus => draw_focus(s, pal, mut v)
+                }
+            }
+            draw_toast(s, pal, mut v)
+        }
+
+        draw_modals(s, pal, mut v)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let initial = load_initial_state()
+        ui.app.run(
+            "Papel Notepad (Blood)",
+            1240.0,
+            800.0,
+            move initial,
+            |s, mut v| { draw_app(s, mut v) },
+            |mut s, move msg, mut cmds| { handle_msg(mut s, move msg, mut cmds) },
+        )
+    }
+}

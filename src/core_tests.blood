@@ -1,0 +1,211 @@
+namespace papel
+
+test "lists: checklist parse, toggle, continue, cleanup, and multi-paragraph toggle-off" {
+    let lines: Vec<str> = ["Intro heading", "", "[ ] one", "[x] two", "[ ] three"]
+    let stats = checklist_stats(lines.view_of())
+    assert stats.done == 1u64
+    assert stats.total == 3u64
+
+    // Toggle check box
+    let flipped = toggle_check_line("[ ] one")
+    assert flipped == "[x] one"
+    assert toggle_check_line(flipped) == "[ ] one"
+
+    // Toggle checklist off inside a multi-paragraph note (regression for FB-74)
+    let toggled_off = apply_list_to_line(lines.view_of(), 2u64, .Check)
+    assert toggled_off[0] == "Intro heading"
+    assert toggled_off[2] == "one"
+    assert toggled_off[3] == "[x] two"
+
+    // Move checked to bottom
+    let moved = move_checked_to_bottom(lines.view_of())
+    assert moved[2] == "[ ] one"
+    assert moved[3] == "[ ] three"
+    assert moved[4] == "[x] two"
+
+    // Clear checked
+    let cleared = clear_checked_lines(lines.view_of())
+    assert cleared.len() == 4u64
+    assert cleared[3] == "[ ] three"
+
+    // Enter continues checklist; Enter on empty ends list
+    let cont = split_line_on_enter("[ ] alpha", 9u64)
+    assert cont.current_line == "[ ] alpha"
+    assert cont.new_line == .Some("[ ] ")
+
+    let ended = split_line_on_enter("[ ] ", 4u64)
+    assert ended.current_line == ""
+    assert ended.new_line == .None
+
+    // Nested empty item outdents one level
+    let out = split_line_on_enter("  [ ] ", 6u64)
+    assert out.current_line == "[ ] "
+    assert out.new_line == .None
+}
+
+test "lists: bullet, numbered dot/paren, lettered renumbering and indent" {
+    let raw: Vec<str> = ["5. first", "9. second", "plain", "8) alpha", "3) beta"]
+    let renum = renumber_lines(raw.view_of())
+    assert renum[0] == "1. first"
+    assert renum[1] == "2. second"
+    assert renum[2] == "plain"
+    assert renum[3] == "1) alpha"
+    assert renum[4] == "2) beta"
+
+    let indented = indent_list_line(renum.view_of(), 1u64, false)
+    assert indented[1] == "  2. second"
+    let outdented = indent_list_line(indented.view_of(), 1u64, true)
+    assert outdented[1] == "2. second"
+}
+
+test "format: .papel v3 JSON round-trip and Markdown export" {
+    let text = "Meeting Notes\n\n[x] Ship Blood port\n[ ] Celebrate"
+    let styles: Vec<u8> = [STYLE_TITLE, 0u8, 0u8, 0u8]
+    let aligns: Vec<u8> = [ALIGN_CENTER, 0u8, 0u8, 0u8]
+    let fonts: Vec<u8> = [FONT_SANS, 0u8, 0u8, 0u8]
+    let json = encode_papel_v3(text, styles.view_of(), aligns.view_of(), fonts.view_of(), "lf")
+    assert json.contains("\"format\":\"papel\"")
+    assert json.contains("\"version\":3")
+
+    let .Some(dec) = decode_papel_v3(json) else { assert false; return }
+    assert dec.text == text
+    assert dec.styles.len() == 4u64
+    assert dec.styles[0] == STYLE_TITLE
+    assert dec.aligns[0] == ALIGN_CENTER
+    assert dec.fonts[0] == FONT_SANS
+
+    let lines = split_lines_preserve(dec.text)
+    let md = export_markdown("Sprint", lines.view_of(), dec.styles.view_of())
+    assert md.contains("# Sprint")
+    assert md.contains("- [x] Ship Blood port")
+    assert md.contains("- [ ] Celebrate")
+}
+
+test "format: ellipsize, word_count, relative_time, date_stamp, backup zip" {
+    let long = "Lorem ipsum dolor sit amet, consectetur adipiscing elit.papel"
+    let short = ellipsize(long, 24u64)
+    assert short.len() <= 26u64
+    assert short.ends_with("…")
+
+    let lines: Vec<str> = ["Hello   world", "[ ] one two"]
+    assert word_count(lines.view_of()) == 6u64
+    assert relative_time(1000i64, 1020i64) == "Just now"
+    assert relative_time(1000i64, 1300i64) == "5 min ago"
+    assert relative_time(1000i64, 8200i64) == "2 h ago"
+    assert relative_time(1000i64, 90000i64) == "Yesterday"
+
+    // 2026-12-30 12:00 UTC = 1798632000
+    assert format_date_stamp(1798632000i64, false) == "2026-12-30 12:00"
+    assert format_date_stamp(1798632000i64, true) == "30/12/2026 12:00"
+
+    let note = StoredNote { id: "n1", title: "Idea 1", text: "Hello Blood" }
+    let notes: Vec<StoredNote> = []
+    notes.push(move note)
+    let ws = WorkspaceState { notes: move notes }
+    let zip_bytes = build_backup_zip(ws)?
+    assert zip_bytes.len() > 40u64
+    let reopened = zip.Archive.from_bytes(zip_bytes.view_of())?
+    assert reopened.find("papel-workspace.json").is_some()
+    assert reopened.find("notes/Idea 1.papel").is_some()
+}
+
+test "autocorrect: builtin typos, capitalization, ignored words, and custom fixes" {
+    let dict = parse_autocorrect_inputs("teste, kwin", "btw = by the way\nomw = on my way")
+    assert autocorrect_line("Teh ", dict) == "The "
+    assert autocorrect_line("I recieve ", dict) == "I receive "
+    assert autocorrect_line("btw ", dict) == "by the way "
+    assert autocorrect_line("teste ", dict) == "teste "
+    assert autocorrect_line("/home/teh ", dict) == "/home/teh "
+}
+
+test "board: sorting (recent/title/tab/manual), pinned priority, filters, search, fuzzy palette" {
+    let cards: Vec<BoardCardKey> = [
+        BoardCardKey { index: 0u64, title: "Zebra", edited_s: 100i64, pinned: false, tab: .Some(.Blue) }
+        BoardCardKey { index: 1u64, title: "Alpha", edited_s: 50i64, pinned: true, tab: .Some(.WaxRed) }
+        BoardCardKey { index: 2u64, title: "Middle", edited_s: 200i64, pinned: false, tab: .None }
+    ]
+    // Recent: pinned (1) first, then newest (2), then oldest (0)
+    let by_recent = visible_board_indices(cards.view_of(), .Recent, .All)
+    assert by_recent.len() == 3u64
+    assert by_recent[0] == 1u64
+    assert by_recent[1] == 2u64
+    assert by_recent[2] == 0u64
+
+    // Title: pinned (1), then Middle (2), then Zebra (0)
+    let by_title = visible_board_indices(cards.view_of(), .Title, .All)
+    assert by_title[0] == 1u64
+    assert by_title[1] == 2u64
+    assert by_title[2] == 0u64
+
+    // Tab: pinned (1), then Blue (0), then None (2)
+    let by_tab = visible_board_indices(cards.view_of(), .Tab, .All)
+    assert by_tab[0] == 1u64
+    assert by_tab[1] == 0u64
+    assert by_tab[2] == 2u64
+
+    // Filter Pinned / Blue
+    let only_pinned = visible_board_indices(cards.view_of(), .Recent, .Pinned)
+    assert only_pinned.len() == 1u64 && only_pinned[0] == 1u64
+    let only_blue = visible_board_indices(cards.view_of(), .Recent, .Tab { color: .Blue })
+    assert only_blue.len() == 1u64 && only_blue[0] == 0u64
+
+    // Search & replace
+    assert count_matches_ci("Flamingo and FLAMINGO", "flamingo") == 2u64
+    let (replaced, n) = replace_all_ci("Hello world WORLD", "world", "Blood", false)
+    assert n == 2u64
+    assert replaced == "Hello Blood Blood"
+
+    // Fuzzy palette ranking
+    assert fuzzy_palette_score("blod", "Paper: Blood").is_some()
+    assert fuzzy_palette_score("blup", "Paper: Blueprint").is_some()
+    assert fuzzy_palette_score("zzzz", "Paper: Blueprint").is_none()
+
+    // Blood skin palette & slug round-trip
+    let blood = skin_palette(.Blood)
+    assert blood.slug == "blood"
+    assert blood.name == "Blood"
+    assert blood.is_dark == true
+    assert skin_from_slug("blood") == .Blood
+    assert ALL_SKINS.len() == 13u64
+}
+
+test "storage: workspace save/load and .papel folder sync on virtual MemFs" {
+    provide { std.sys.MemFs } {
+        let note = StoredNote {
+            id: "n1"
+            title: "Hello Blood"
+            title_auto: false
+            edited_s: 1700000000i64
+            tab: "blue"
+            pinned: true
+            text: "Hello Blood\n[ ] task one\n[x] task two"
+            styles: [STYLE_TITLE, 0u8, 0u8]
+        }
+        let synced = sync_note_to_folder("/notes", note)
+        assert synced == .Some("Hello Blood.papel")
+
+        let scanned = scan_folder_notes("/notes", 1700000010i64)
+        assert scanned.len() == 1u64
+        assert scanned[0].title == "Hello Blood"
+        assert scanned[0].text.contains("[x] task two")
+        assert scanned[0].styles.len() == 3u64 && scanned[0].styles[0] == STYLE_TITLE
+
+        let notes: Vec<StoredNote> = []
+        notes.push(move note)
+        let ws = WorkspaceState {
+            skin: "blueprint"
+            sort: "manual"
+            side_collapsed: true
+            folder_path: "/notes"
+            notes: move notes
+        }
+        assert save_workspace("/data", ws)
+        let .Some(reloaded) = load_workspace("/data") else { assert false; return }
+        assert reloaded.skin == "blueprint"
+        assert reloaded.sort == "manual"
+        assert reloaded.side_collapsed == true
+        assert reloaded.notes.len() == 1u64
+        assert reloaded.notes[0].pinned == true
+        assert reloaded.notes[0].tab == "blue"
+    }
+}

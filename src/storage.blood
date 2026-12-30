@@ -1,0 +1,177 @@
+namespace papel
+
+// Effect-typed folder sync & workspace persistence (`.papel` JSON v3 + `state.json`).
+// Uses Blood's `std.sys.Fs` and `std.sys.Env` effects so unit tests run cleanly against `MemFs`.
+
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("PAPEL_DATA_DIR") is .Some(d) {
+        if !d.trim().is_empty() { return move d }
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(xdg) {
+        if !xdg.trim().is_empty() { return std.path.join(xdg, "papel-blood") }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.trim().is_empty() {
+            return std.path.join(home, ".local/share/papel-blood")
+        }
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(win) {
+        if !win.trim().is_empty() {
+            return std.path.join(win, "AppData/Roaming/papel-blood")
+        }
+    }
+    ".papel-blood"
+}
+
+pub fn default_notes_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("PAPEL_FOLDER") is .Some(d) {
+        if !d.trim().is_empty() { return move d }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.trim().is_empty() { return std.path.join(home, "Notes") }
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(win) {
+        if !win.trim().is_empty() { return std.path.join(win, "Notes") }
+    }
+    "Notes"
+}
+
+pub fn state_file_path(data_dir: str) -> str {
+    std.path.join(data_dir, "state.json")
+}
+
+/// Ensures parent directory exists and atomically saves `WorkspaceState` JSON.
+pub fn save_workspace(data_dir: str, ws: WorkspaceState) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.make_dir_all(data_dir) catch { std.sys.IoError { .. } => return false }
+    let encoded = std.json.encode(ws)
+    let path = state_file_path(data_dir)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(encoded).view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Loads `WorkspaceState` from `data_dir/state.json`, or returns `.None` if absent/corrupt.
+pub fn load_workspace(data_dir: str) -> Option<WorkspaceState> needs { std.sys.Fs } {
+    let path = state_file_path(data_dir)
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists { return .None }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let ws = std.json.decode<WorkspaceState>(raw) catch { std.json.Bad { .. } => return .None }
+    .Some(move ws)
+}
+
+/// Syncs one note atomically to `folder_path/<disk_name>.papel`.
+pub fn sync_note_to_folder(folder_path: str, note: StoredNote) -> Option<str> needs { std.sys.Fs } {
+    if folder_path.trim().is_empty() { return .None }
+    let _ = std.sys.Fs.make_dir_all(folder_path) catch { std.sys.IoError { .. } => return .None }
+    let fname = if !note.disk_name.is_empty() {
+        note.disk_name.clone()
+    } else {
+        safe_filename(note.title, "papel")
+    }
+    let full = std.path.join(folder_path, fname)
+    let json = encode_papel_v3(
+        note.text,
+        note.styles.view_of(),
+        note.aligns.view_of(),
+        note.fonts.view_of(),
+        note.eol,
+    )
+    std.sys.Fs.write_atomic(full, std.bytes.of_str(json).view_of()) catch { std.sys.IoError { .. } => return .None }
+    .Some(move fname)
+}
+
+fn stem_of_filename(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".papel") && name.len() > 6u64 {
+        return name[0..(name.len() - 6u64)].clone()
+    }
+    if lower.ends_with(".quire") && name.len() > 6u64 {
+        return name[0..(name.len() - 6u64)].clone()
+    }
+    if lower.ends_with(".txt") && name.len() > 4u64 {
+        return name[0..(name.len() - 4u64)].clone()
+    }
+    if lower.ends_with(".md") && name.len() > 3u64 {
+        return name[0..(name.len() - 3u64)].clone()
+    }
+    name.clone()
+}
+
+/// Scans `folder_path` for `.papel`, `.quire`, `.txt`, and `.md` files and loads them as `StoredNote`s.
+pub fn scan_folder_notes(folder_path: str, now_s: i64) -> Vec<StoredNote> needs { std.sys.Fs } {
+    let out: Vec<StoredNote> = []
+    let exists = std.sys.Fs.exists(folder_path) catch { std.sys.IoError { .. } => false }
+    if folder_path.trim().is_empty() || !exists {
+        return move out
+    }
+    let entries = std.sys.Fs.list(folder_path) catch { std.sys.IoError { .. } => return move out }
+    let seq: u64 = 1u64
+    for entry in entries {
+        if entry.kind != .File { continue }
+        let lower = std.text.ascii_lower_str(entry.name)
+        let is_papel = lower.ends_with(".papel") || lower.ends_with(".quire")
+        let is_plain = lower.ends_with(".txt") || lower.ends_with(".md")
+        if !is_papel && !is_plain { continue }
+        let full = std.path.join(folder_path, entry.name)
+        let raw = std.sys.Fs.read_text(full) catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        let title = stem_of_filename(entry.name)
+        let id = "disk-${seq}"
+        seq += 1u64
+        if is_papel {
+            if decode_papel_v3(raw) is .Some(dec) {
+                out.push(StoredNote {
+                    id: move id
+                    title: move title
+                    title_auto: false
+                    edited_s: now_s
+                    disk_name: entry.name.clone()
+                    eol: move dec.eol
+                    text: move dec.text
+                    styles: move dec.styles
+                    aligns: move dec.aligns
+                    fonts: move dec.fonts
+                })
+                continue
+            }
+        }
+        out.push(StoredNote {
+            id: move id
+            title: move title
+            title_auto: false
+            edited_s: now_s
+            disk_name: entry.name.clone()
+            text: move raw
+        })
+    }
+    move out
+}
+
+/// Exports a single note to Markdown on disk inside `folder_path`.
+pub fn export_note_markdown_file(folder_path: str, note: StoredNote) -> Option<str> needs { std.sys.Fs } {
+    if folder_path.trim().is_empty() { return .None }
+    let _ = std.sys.Fs.make_dir_all(folder_path) catch { std.sys.IoError { .. } => return .None }
+    let lines = split_lines_preserve(note.text)
+    let md = export_markdown(note.title, lines.view_of(), note.styles.view_of())
+    let fname = safe_filename(note.title, "md")
+    let full = std.path.join(folder_path, fname)
+    std.sys.Fs.write_atomic(full, std.bytes.of_str(md).view_of()) catch { std.sys.IoError { .. } => return .None }
+    .Some(move full)
+}
+
+/// Writes a full ZIP backup archive into `folder_path`.
+pub fn export_backup_zip_file(folder_path: str, ws: WorkspaceState, now_s: i64) -> Option<str> needs { std.sys.Fs } {
+    if folder_path.trim().is_empty() { return .None }
+    let _ = std.sys.Fs.make_dir_all(folder_path) catch { std.sys.IoError { .. } => return .None }
+    let res = try build_backup_zip(ws)
+    let .Ok(bytes) = move res else { return .None }
+    let stamp = format_date_stamp(now_s, false).replace(" ", "_").replace(":", "-")
+    let full = std.path.join(folder_path, "papel-backup-${stamp}.zip")
+    std.sys.Fs.write_atomic(full, bytes.view_of()) catch { std.sys.IoError { .. } => return .None }
+    .Some(move full)
+}

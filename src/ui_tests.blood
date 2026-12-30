@@ -1,0 +1,198 @@
+namespace papel
+
+// End-to-end headless UI + Board stress tests in pure Blood (zero browser/WebKit!).
+
+fn make_test_state() -> AppState {
+    let notes: Vec<NoteDoc> = [make_welcome_note(1700000000i64)]
+    AppState {
+        data_dir: "/test-data"
+        folder_path: "/test-notes"
+        now_s: 1700000000i64
+        next_seq: 10u64
+        notes: move notes
+    }
+}
+
+fn dispatch(mut s: AppState, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
+    let cmds = ui.Cmds.new<Msg>()
+    handle_msg(mut s, move msg, mut cmds)
+}
+
+test "ui-stress: checklist creation + 5 items + immediate Board switch (10x rapid loop)" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = make_test_state()
+        dispatch(mut s, .NewNote)
+        assert s.view == .Focus
+        let id = s.active_id.clone()
+        // Turn line 0 into checklist and press Enter 5 times
+        dispatch(mut s, .ApplyList { kind: .Check })
+        let items: [str; 4] = ["one", "two", "thre", "4343"]
+        for i in 0..4u64 {
+            if active_note_idx(s) is .Some(idx) {
+                let cur = s.notes[idx].lines[i].field.value.clone()
+                s.notes[idx].lines[i].field.set("${cur}${items[i]}")
+            }
+            dispatch(mut s, .LineEnter { line_idx: i })
+        }
+        // Now on trailing empty "[ ] " at line 4; immediately click Board!
+        dispatch(mut s, .GoBoard)
+        assert s.view == .Board
+        let idx = find_note_idx(s, id) ?? 0u64
+        let stats = checklist_stats(note_lines_text(s.notes[idx]).view_of())
+        assert stats.total == 5u64 && stats.done == 0u64
+
+        // Toggle 2 checkboxes, Move checked to bottom, Clear checked, 10x rapid Focus <-> Board cycles
+        dispatch(mut s, .OpenNote { id: id.clone() })
+        dispatch(mut s, .LineToggleCheck { line_idx: 0u64 })
+        dispatch(mut s, .LineToggleCheck { line_idx: 1u64 })
+        dispatch(mut s, .MoveCheckedBottom)
+        dispatch(mut s, .ClearChecked)
+        for _ in 0..10u64 {
+            dispatch(mut s, .GoBoard)
+            assert s.view == .Board
+            dispatch(mut s, .OpenNote { id: id.clone() })
+            assert s.view == .Focus
+        }
+        dispatch(mut s, .GoBoard)
+        let stats2 = checklist_stats(note_lines_text(s.notes[idx]).view_of())
+        assert stats2.total == 3u64 && stats2.done == 0u64
+    }
+}
+
+test "ui-stress: tabs, pins, filters, sorts, manual move, rename, duplicate, bin+undo, reload" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = make_test_state()
+        dispatch(mut s, .NewNote)
+        let n1 = s.active_id.clone()
+        dispatch(mut s, .StartSheetRename)
+        dispatch(mut s, .RenameInput { value: "Alpha Long Heading That Exceeds Any Board Card Width Easily" })
+        dispatch(mut s, .CommitRename)
+        dispatch(mut s, .GoBoard)
+
+        dispatch(mut s, .NewNote)
+        let n2 = s.active_id.clone()
+        dispatch(mut s, .StartSheetRename)
+        dispatch(mut s, .RenameInput { value: "Beta Flamingo" })
+        dispatch(mut s, .CommitRename)
+        dispatch(mut s, .GoBoard)
+
+        // Pin n2 and assign tabs
+        dispatch(mut s, .TogglePin { id: n2.clone() })
+        dispatch(mut s, .SetCardTab { id: n2.clone(), tab: .Some(.WaxRed) })
+        dispatch(mut s, .SetCardTab { id: n1.clone(), tab: .Some(.Blue) })
+
+        // Filter Pinned / Blue / Green (empty)
+        dispatch(mut s, .SetFilter { filter: .Pinned })
+        assert filtered_board_indices(s).len() == 2u64 // welcome + n2
+        dispatch(mut s, .SetFilter { filter: .Tab { color: .Blue } })
+        assert filtered_board_indices(s).len() == 2u64 // welcome + n1
+        dispatch(mut s, .SetFilter { filter: .Tab { color: .Green } })
+        assert filtered_board_indices(s).is_empty()
+
+        // Creating a note from empty Green filter clears filter
+        dispatch(mut s, .NewNote)
+        assert s.filter == .All
+        assert s.view == .Focus
+        dispatch(mut s, .GoBoard)
+
+        // Manual sort + duplicate + delete to Bin + Undo toast
+        dispatch(mut s, .SetSort { sort: .Manual })
+        let count_before = s.notes.len()
+        dispatch(mut s, .DuplicateNote { id: n1.clone() })
+        assert s.notes.len() == count_before + 1u64
+        dispatch(mut s, .DeleteNote { id: n1.clone() })
+        assert s.notes.len() == count_before
+        assert s.toast_can_undo_bin == true
+        dispatch(mut s, .UndoBinDelete)
+        assert s.notes.len() == count_before + 1u64
+
+        // Save template + collapse side + verify MemFs workspace reload preserves everything!
+        dispatch(mut s, .OpenNote { id: n2.clone() })
+        dispatch(mut s, .ToggleSide)
+        dispatch(mut s, .SaveAsTemplate)
+        dispatch(mut s, .SaveActive)
+        dispatch(mut s, .ExportMarkdown)
+        dispatch(mut s, .ExportZipBackup)
+
+        let .Some(reloaded) = load_workspace("/test-data") else { assert false; return }
+        assert reloaded.sort == "manual"
+        assert reloaded.side_collapsed == true
+        assert reloaded.templates.len() == 1u64
+        assert reloaded.notes.len() == s.notes.len()
+    }
+}
+
+test "ui-stress: command palette keeps actions reachable with 30+ sheets" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let s = make_test_state()
+        for i in 0..30u64 {
+            s.notes.push(NoteDoc {
+                id: "bulk-${i}"
+                title: "Bulk Sheet ${i}"
+                lines: [make_editor_line("Content ${i}", STYLE_BODY, ALIGN_LEFT, FONT_MONO)]
+            })
+        }
+        let all = build_palette_entries(s)
+        assert all.len() >= 40u64
+        assert all[0].group == "ACTION"
+        assert all[0].label == "New sheet"
+
+        s.palette_query = "blood"
+        let blood_hits = build_palette_entries(s)
+        assert !blood_hits.is_empty()
+        assert blood_hits[0].label.contains("Blood")
+
+        s.palette_query = "blueprint"
+        let hits = build_palette_entries(s)
+        assert !hits.is_empty()
+        assert hits[0].label.contains("Blueprint")
+    }
+}
+
+test "ui-render: headless View builds every screen and modal cleanly across dark & light skins" {
+    let s = make_test_state()
+    let v = ui.View.new<Msg>(2048u64, 1240.0, 800.0)
+
+    // Board view (signature Blood dark skin)
+    assert s.skin == .Blood
+    v.begin()
+    draw_app(s, mut v)
+    v.finish_build()
+    assert v.decl.len() > 20u64
+
+    // Board view (Sulphite light skin)
+    s.skin = .Sulphite
+    v.begin()
+    draw_app(s, mut v)
+    v.finish_build()
+    assert v.decl.len() > 20u64
+
+    // Focus view with Find open (Blood dark skin)
+    s.skin = .Blood
+    s.view = .Focus
+    s.active_id = s.notes[0].id.clone()
+    s.find_open = true
+    s.find_query = "Blood"
+    v.begin()
+    draw_app(s, mut v)
+    v.finish_build()
+    assert v.decl.len() > 30u64
+
+    // Focus view (Blueprint dark skin)
+    s.skin = .Blueprint
+    v.begin()
+    draw_app(s, mut v)
+    v.finish_build()
+    assert v.decl.len() > 30u64
+
+    // Every modal overlay builds cleanly
+    let modals: [ActiveModal; 5] = [.Palette, .Settings, .Bin, .History, .Autocorrect]
+    for m in modals {
+        s.modal = m
+        s.show_extra_skins = true
+        v.begin()
+        draw_app(s, mut v)
+        v.finish_build()
+        assert v.decl.len() > 30u64
+    }
+}

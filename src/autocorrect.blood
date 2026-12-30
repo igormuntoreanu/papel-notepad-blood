@@ -1,0 +1,161 @@
+namespace papel
+
+// English typo autocorrect plus user-editable ignored words and custom replacements.
+
+@derive(std.Json)
+pub struct CustomFix {
+    pub typo: str
+    pub replacement: str
+}
+
+@derive(std.Json)
+pub struct AutocorrectDict {
+    pub ignored: Vec<str> = []
+    pub fixes: Vec<CustomFix> = []
+}
+
+fn builtin_fix(lower: str) -> Option<str> {
+    match lower {
+        "teh" => .Some("the")
+        "adn" => .Some("and")
+        "taht" => .Some("that")
+        "wiht" => .Some("with")
+        "thier" => .Some("their")
+        "recieve" => .Some("receive")
+        "seperate" => .Some("separate")
+        "definately" => .Some("definitely")
+        "occured" => .Some("occurred")
+        "untill" => .Some("until")
+        "wierd" => .Some("weird")
+        "becuase" => .Some("because")
+        "beacuse" => .Some("because")
+        "freind" => .Some("friend")
+        "dont" => .Some("don't")
+        "cant" => .Some("can't")
+        "wont" => .Some("won't")
+        "didnt" => .Some("didn't")
+        "doesnt" => .Some("doesn't")
+        "isnt" => .Some("isn't")
+        "wasnt" => .Some("wasn't")
+        "arent" => .Some("aren't")
+        "hasnt" => .Some("hasn't")
+        "havent" => .Some("haven't")
+        "wouldnt" => .Some("wouldn't")
+        "couldnt" => .Some("couldn't")
+        "shouldnt" => .Some("shouldn't")
+        "im" => .Some("I'm")
+        "ive" => .Some("I've")
+        "id" => .Some("I'd")
+        "ill" => .Some("I'll")
+        "alot" => .Some("a lot")
+        "acheive" => .Some("achieve")
+        "accomodate" => .Some("accommodate")
+        "beleive" => .Some("believe")
+        "calender" => .Some("calendar")
+        "commitee" => .Some("committee")
+        "enviroment" => .Some("environment")
+        "goverment" => .Some("government")
+        "independant" => .Some("independent")
+        "knowlege" => .Some("knowledge")
+        "langauge" => .Some("language")
+        "mispell" => .Some("misspell")
+        "neccessary" => .Some("necessary")
+        "noticable" => .Some("noticeable")
+        "occassion" => .Some("occasion")
+        "persistant" => .Some("persistent")
+        "publically" => .Some("publicly")
+        "realy" => .Some("really")
+        "recomend" => .Some("recommend")
+        "refered" => .Some("referred")
+        "relavant" => .Some("relevant")
+        "rythm" => .Some("rhythm")
+        "succesful" => .Some("successful")
+        "tommorow" => .Some("tomorrow")
+        "tounge" => .Some("tongue")
+        "truely" => .Some("truly")
+        "unfortunatly" => .Some("unfortunately")
+        "usefull" => .Some("useful")
+        "whcih" => .Some("which")
+        "writting" => .Some("writing")
+        _ => .None
+    }
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 39u8
+}
+
+fn is_delim_byte(b: u8) -> bool {
+    b == 32u8 || b == 44u8 || b == 46u8 || b == 59u8 || b == 58u8 || b == 33u8 || b == 63u8
+}
+
+fn preserve_capital(original: str, replacement: str) -> str {
+    if original.is_empty() || replacement.is_empty() { return replacement.clone() }
+    let first = original.byte(0u64)
+    if first >= 65u8 && first <= 90u8 {
+        let r0 = replacement.byte(0u64)
+        if r0 >= 97u8 && r0 <= 122u8 {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_byte(r0 - 32u8)
+            bytes.push_str(replacement[1u64..replacement.len()])
+            return bytes.to_str() catch { std.Malformed { .. } => replacement.clone() }
+        }
+    }
+    replacement.clone()
+}
+
+/// Checks if the word immediately before a delimiter at the end of `line` needs correction.
+pub fn autocorrect_line(line: str, dict: AutocorrectDict) -> str {
+    if line.len() < 2u64 { return line.clone() }
+    let end = line.len() - 1u64
+    if !is_delim_byte(line.byte(end)) { return line.clone() }
+    let start = end
+    while start > 0u64 && is_word_byte(line.byte(start - 1u64)) {
+        start -= 1u64
+    }
+    if start == end { return line.clone() }
+    // Skip paths/URLs (preceded by '/', '.', '@', ':')
+    if start > 0u64 {
+        let prev = line.byte(start - 1u64)
+        if prev == 47u8 || prev == 46u8 || prev == 64u8 || prev == 58u8 || prev == 92u8 {
+            return line.clone()
+        }
+    }
+    let word = line[start..end].clone()
+    let lower = std.text.ascii_lower_str(word)
+    for ig in dict.ignored {
+        if std.text.ascii_lower_str(ig) == lower { return line.clone() }
+    }
+    for custom in dict.fixes {
+        if std.text.ascii_lower_str(custom.typo) == lower {
+            let fixed = preserve_capital(word, custom.replacement)
+            return "${line[0..start]}${fixed}${line[end..line.len()]}"
+        }
+    }
+    if builtin_fix(lower) is .Some(repl) {
+        let fixed = preserve_capital(word, repl)
+        return "${line[0..start]}${fixed}${line[end..line.len()]}"
+    }
+    line.clone()
+}
+
+/// Parses comma/newline-separated ignored words and `typo = replacement` lines.
+pub fn parse_autocorrect_inputs(ignored_text: str, fixes_text: str) -> AutocorrectDict {
+    let ignored: Vec<str> = []
+    for raw_line in ignored_text.lines() {
+        for part in raw_line.split(",") {
+            let t = part.trim()
+            if !t.is_empty() { ignored.push(std.text.ascii_lower_str(t)) }
+        }
+    }
+    let fixes: Vec<CustomFix> = []
+    for raw_line in fixes_text.lines() {
+        let pos = raw_line.find("=") catch { NotFound => continue }
+        let k = raw_line[0..pos].trim()
+        let v = raw_line[(pos + 1u64)..raw_line.len()].trim()
+        if !k.is_empty() && !v.is_empty() {
+            fixes.push(CustomFix { typo: std.text.ascii_lower_str(k), replacement: move v })
+        }
+    }
+    AutocorrectDict { ignored: move ignored, fixes: move fixes }
+}

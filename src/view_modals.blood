@@ -1,0 +1,436 @@
+namespace papel
+
+// Modals (Command Palette, Settings, Bin, Version History, Autocorrect Dictionary) & Toast bar.
+
+pub struct PaletteEntry {
+    pub key: str
+    pub group: str
+    pub label: str
+    pub hint: str
+    pub msg: Msg
+}
+
+pub fn build_palette_entries(s: AppState) -> Vec<PaletteEntry> {
+    let all: Vec<PaletteEntry> = []
+    // Actions first (regression guard for FB-68: actions stay reachable even with 25+ sheets!)
+    all.push(PaletteEntry { key: "act_new", group: "ACTION", label: "New sheet", hint: "Ctrl+N", msg: .NewNote })
+    all.push(PaletteEntry { key: "act_board", group: "ACTION", label: "Go to Board", hint: "Esc", msg: .GoBoard })
+    all.push(PaletteEntry { key: "act_side", group: "ACTION", label: if s.side_collapsed { "Show sheet list" } else { "Hide sheet list" }, hint: "Ctrl+\\", msg: .ToggleSide })
+    all.push(PaletteEntry { key: "act_bin", group: "ACTION", label: "Open Bin (${s.bin.len()})", hint: "", msg: .OpenModal { modal: .Bin } })
+    all.push(PaletteEntry { key: "act_dict", group: "ACTION", label: "Custom autocorrect dictionary", hint: "", msg: .OpenModal { modal: .Autocorrect } })
+    all.push(PaletteEntry { key: "act_zip", group: "ACTION", label: "Export ZIP backup", hint: "", msg: .ExportZipBackup })
+    all.push(PaletteEntry { key: "act_sync", group: "ACTION", label: "Rescan sync folder", hint: "", msg: .RescanFolder })
+
+    // Templates
+    for ti in 0..s.templates.len() {
+        all.push(PaletteEntry {
+            key: "tpl_${ti}"
+            group: "TEMPLATE"
+            label: "New from \"${s.templates[ti].name}\""
+            hint: ""
+            msg: .CreateFromTemplate { tpl_idx: ti }
+        })
+    }
+
+    // All 13 Paper skins (signature Blood + 6 core + 6 paper shop)
+    for sk in ALL_SKINS {
+        let p = skin_palette(sk)
+        all.push(PaletteEntry {
+            key: "sk_${p.slug}"
+            group: "PAPER"
+            label: "Paper: ${p.name}"
+            hint: p.blurb
+            msg: .SetSkin { skin: sk }
+        })
+    }
+
+    // All Sheets
+    let sorted = all_sorted_indices(s)
+    for idx in sorted {
+        let n = s.notes[idx]
+        all.push(PaletteEntry {
+            key: "sh_${n.id}"
+            group: "SHEET"
+            label: n.title.clone()
+            hint: if n.pinned { "Pinned" } else { "" }
+            msg: .OpenNote { id: n.id.clone() }
+        })
+    }
+
+    let q = s.palette_query.trim()
+    if q.is_empty() { return move all }
+
+    let filtered: Vec<PaletteEntry> = []
+    for item in all {
+        if fuzzy_palette_score(q, "${item.group} ${item.label}").is_some() {
+            filtered.push(item.clone())
+        }
+    }
+    move filtered
+}
+
+pub fn draw_modals(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
+    if s.modal == .None { return }
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(12u8, 10u8, 8u8, 0.48))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.paper)
+        border_w: 1.0
+        border: .Some(pal.border)
+        radius: 10.0
+        pad: ui.Insets.all(18.0)
+        clip_children: true
+        shadow_blur: 24.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.35
+    })
+    let h_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    let sub_st = v.style(ui.Style { color: .Some(pal.ink_soft), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(pal.paper_2)
+        hover_bg: .Some(ui.Color.over_srgb(pal.paper_2, pal.ink, 0.08))
+        border_w: 1.0
+        border: .Some(pal.border)
+        color: .Some(pal.ink)
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 6.0)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let pri_st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: .Some(pal.accent_deep)
+        color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
+        radius: 6.0
+        pad: ui.Insets.xy(14.0, 6.0)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(pal.field)
+        border_w: 1.0
+        border: .Some(pal.border)
+        color: .Some(pal.ink)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+
+    v.col("modal_backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st, align: .Center, justify: .Center }) { mut v =>
+        match s.modal {
+            .Palette => {
+                let entries = build_palette_entries(s)
+                let grp_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.over_srgb(pal.paper, pal.ink, 0.08))
+                    color: .Some(pal.muted)
+                    radius: 4.0
+                    pad: ui.Insets.xy(6.0, 2.0)
+                    font: ui.Font.sized(10.5, ui.FACE_BOLD)
+                })
+                let row_st = v.style(ui.Style {
+                    bg: .Some(pal.paper)
+                    hover_bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.14))
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 7.0)
+                })
+                let lbl_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(13.5, ui.FACE_MEDIUM) })
+                let hint_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+                v.col("palette_card", ui.Box { w: .Fixed { pt: 560.0 }, max_h: 520.0, style: card_st, gap: 10.0 }) { mut v =>
+                    v.row("p_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("p_t", "Command Palette", h_st)
+                        v.space()
+                        v.button_styled("p_x", "Esc", btn_st, .CloseModal)
+                    }
+                    v.field(
+                        "pal_in",
+                        "Jump to sheet, paper skin, or action…",
+                        s.palette_query,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+                        |move val| Msg.PaletteQueryChanged { value: move val },
+                    )
+                    v.on_key(.Escape, ui.Mods {}, .CloseModal)
+                    v.scroll("pal_scroll", ui.Box { h: .Fixed { pt: 360.0 } }) { mut v =>
+                        v.col("pal_list", ui.Box { gap: 3.0 }) { mut v =>
+                            if entries.is_empty() {
+                                v.text("pal_none", "No matching commands or sheets.", sub_st)
+                            }
+                            for item in entries {
+                                v.row("pr_${item.key}", ui.Box { style: row_st, align: .Center, gap: 10.0 }) { mut v =>
+                                    v.on_click(item.msg.clone())
+                                    v.text("g", item.group, grp_st)
+                                    v.text("l", ellipsize(item.label, 42u64), lbl_st)
+                                    v.space()
+                                    if !item.hint.is_empty() { v.text("h", item.hint, hint_st) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .Settings => {
+                let sec_st = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.5, ui.FACE_BOLD) })
+                let tile_on = v.style(ui.Style {
+                    bg: .Some(ui.Color.over_srgb(pal.paper, pal.accent, 0.16))
+                    border_w: 1.5
+                    border: .Some(pal.accent)
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 7.0)
+                })
+                let tile_off = v.style(ui.Style {
+                    bg: .Some(pal.paper_2)
+                    hover_bg: .Some(ui.Color.over_srgb(pal.paper_2, pal.ink, 0.08))
+                    border_w: 1.0
+                    border: .Some(pal.border)
+                    radius: 6.0
+                    pad: ui.Insets.xy(10.0, 7.0)
+                })
+                let t_lbl = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+                let grid3: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+
+                v.col("settings_card", ui.Box { w: .Fixed { pt: 540.0 }, max_h: 640.0, style: card_st, gap: 12.0 }) { mut v =>
+                    v.row("s_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("s_t", "Settings", h_st)
+                        v.space()
+                        v.button_styled("s_x", "Close", btn_st, .CloseModal)
+                    }
+                    v.scroll("s_scroll", ui.Box { h: .Fixed { pt: 480.0 } }) { mut v =>
+                        v.col("s_body", ui.Box { gap: 12.0 }) { mut v =>
+                            let blood_pal = skin_palette(.Blood)
+                            let blood_sw = v.style(ui.Style {
+                                bg: .Some(blood_pal.paper)
+                                border_w: 1.5
+                                border: .Some(blood_pal.accent)
+                                radius: 5.0
+                            })
+                            let blood_badge = v.style(ui.Style {
+                                bg: .Some(blood_pal.accent)
+                                color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
+                                radius: 4.0
+                                pad: ui.Insets.xy(6.0, 2.0)
+                                font: ui.Font.sized(10.0, ui.FACE_BOLD)
+                            })
+                            v.text("sec_blood", "BLOOD EDITION SIGNATURE SKIN", sec_st)
+                            v.row("sk_blood", ui.Box { style: if s.skin == .Blood { tile_on } else { tile_off }, align: .Center, gap: 10.0 }) { mut v =>
+                                v.on_click(.SetSkin { skin: .Blood })
+                                v.rect("sw", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: blood_sw })
+                                v.col("blood_meta", ui.Box { gap: 1.0 }) { mut v =>
+                                    v.text("nm", blood_pal.name, t_lbl)
+                                    v.text("bl", blood_pal.blurb, sub_st)
+                                }
+                                v.space()
+                                v.text("tag", if s.skin == .Blood { "ACTIVE" } else { "SIGNATURE" }, blood_badge)
+                            }
+                            v.text("sec_paper", "CORE PAPER SKINS (2×3)", sec_st)
+                            v.grid("core_skins", ui.Box { gap: 6.0 }, grid3) { mut v =>
+                                for sk in CORE_SKINS {
+                                    let p = skin_palette(sk)
+                                    let sw_st = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(p.accent), radius: 4.0 })
+                                    v.row("sk_${p.slug}", ui.Box { style: if s.skin == sk { tile_on } else { tile_off }, align: .Center, gap: 8.0 }) { mut v =>
+                                        v.on_click(.SetSkin { skin: sk })
+                                        v.rect("sw", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: sw_st })
+                                        v.text("nm", p.name, t_lbl)
+                                    }
+                                }
+                            }
+                            v.button_styled(
+                                "more_sk",
+                                if s.show_extra_skins { "Hide extra papers (6)" } else { "More papers (6)" },
+                                btn_st,
+                                .ToggleExtraSkins,
+                            )
+                            if s.show_extra_skins {
+                                v.grid("extra_skins", ui.Box { gap: 6.0 }, grid3) { mut v =>
+                                    for sk in EXTRA_SKINS {
+                                        let p = skin_palette(sk)
+                                        let sw_st = v.style(ui.Style { bg: .Some(p.paper), border_w: 1.0, border: .Some(p.accent), radius: 4.0 })
+                                        v.row("sk_${p.slug}", ui.Box { style: if s.skin == sk { tile_on } else { tile_off }, align: .Center, gap: 8.0 }) { mut v =>
+                                            v.on_click(.SetSkin { skin: sk })
+                                            v.rect("sw", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: sw_st })
+                                            v.text("nm", p.name, t_lbl)
+                                        }
+                                    }
+                                }
+                            }
+
+                            v.text("sec_sort", "BOARD ORDER", sec_st)
+                            v.row("sort_row", ui.Box { gap: 6.0 }) { mut v =>
+                                let modes: [SortMode; 4] = [.Recent, .Title, .Tab, .Manual]
+                                for m in modes {
+                                    v.button_styled(
+                                        "sm_${sort_slug(m)}",
+                                        sort_label(m),
+                                        if s.sort == m { pri_st } else { btn_st },
+                                        .SetSort { sort: m },
+                                    )
+                                }
+                            }
+
+                            v.text("sec_type", "TYPING & AUTOCORRECT", sec_st)
+                            v.row("ac_row", ui.Box { gap: 8.0 }) { mut v =>
+                                v.button_styled(
+                                    "ac_tog",
+                                    if s.autocorrect { "✓ Autocorrect ON" } else { "Autocorrect OFF" },
+                                    if s.autocorrect { pri_st } else { btn_st },
+                                    .ToggleAutocorrect,
+                                )
+                                v.button_styled("ac_dict", "Custom dictionary…", btn_st, .OpenModal { modal: .Autocorrect })
+                            }
+
+                            v.text("sec_sync", "FOLDER SYNC, BIN & BACKUP", sec_st)
+                            v.text("folder_lbl", "Sync folder: ${s.folder_path}", sub_st)
+                            v.row("sync_row", ui.Box { gap: 8.0 }) { mut v =>
+                                v.button_styled("rescan", "Rescan folder", btn_st, .RescanFolder)
+                                v.button_styled("zip_btn", "Export ZIP backup", btn_st, .ExportZipBackup)
+                                v.button_styled("bin_btn", "Bin (${s.bin.len()})", btn_st, .OpenModal { modal: .Bin })
+                            }
+                        }
+                    }
+                }
+            }
+            .Bin => {
+                let row_st = v.style(ui.Style {
+                    bg: .Some(pal.paper_2)
+                    border_w: 1.0
+                    border: .Some(pal.border)
+                    radius: 6.0
+                    pad: ui.Insets.xy(12.0, 9.0)
+                })
+                v.col("bin_card", ui.Box { w: .Fixed { pt: 520.0 }, max_h: 520.0, style: card_st, gap: 12.0 }) { mut v =>
+                    v.row("b_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("b_t", "Bin (${s.bin.len()})", h_st)
+                        v.space()
+                        if !s.bin.is_empty() { v.button_styled("b_empty", "Empty bin", pri_st, .EmptyBin) }
+                        v.button_styled("b_x", "Close", btn_st, .CloseModal)
+                    }
+                    if s.bin.is_empty() {
+                        v.text("b_none", "The bin is empty.", sub_st)
+                    } else {
+                        v.scroll("b_scroll", ui.Box { h: .Fixed { pt: 340.0 } }) { mut v =>
+                            v.col("b_list", ui.Box { gap: 8.0 }) { mut v =>
+                                for bi in 0..s.bin.len() {
+                                    let b = s.bin[bi]
+                                    let title_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) })
+                                    v.row_ix(bi, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+                                        v.col("bm", ui.Box { gap: 2.0 }) { mut v =>
+                                            v.text("bt", ellipsize(b.note.title, 34u64), title_st)
+                                            v.text("bs", ellipsize(b.note.text.replace("\n", " "), 52u64), sub_st)
+                                        }
+                                        v.space()
+                                        v.button_styled("br", "Restore", btn_st, .RestoreFromBin { bin_idx: bi })
+                                        v.button_styled("bp", "Purge", pri_st, .PurgeFromBin { bin_idx: bi })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .History => {
+                let row_st = v.style(ui.Style {
+                    bg: .Some(pal.paper_2)
+                    border_w: 1.0
+                    border: .Some(pal.border)
+                    radius: 6.0
+                    pad: ui.Insets.xy(12.0, 9.0)
+                })
+                v.col("hist_card", ui.Box { w: .Fixed { pt: 520.0 }, max_h: 520.0, style: card_st, gap: 12.0 }) { mut v =>
+                    v.row("h_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("h_t", "Version History", h_st)
+                        v.space()
+                        v.button_styled("h_x", "Close", btn_st, .CloseModal)
+                    }
+                    if find_note_idx(s, s.history_note_id) is .Some(nidx) {
+                        let vers = s.notes[nidx].versions
+                        if vers.is_empty() {
+                            v.text("h_none", "No saved versions yet. Press Save (Ctrl+S) to capture a snapshot.", sub_st)
+                        } else {
+                            v.scroll("h_scroll", ui.Box { h: .Fixed { pt: 340.0 } }) { mut v =>
+                                v.col("h_list", ui.Box { gap: 8.0 }) { mut v =>
+                                    for vi in 0..vers.len() {
+                                        let rev_i = vers.len() - 1u64 - vi
+                                        let snap = vers[rev_i]
+                                        let (snip, words) = version_preview(snap.papel_json)
+                                        let ts = format_date_stamp(snap.at_s, false)
+                                        let t_st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+                                        v.row_ix(vi, ui.Box { style: row_st, align: .Center, gap: 8.0 }) { mut v =>
+                                            v.col("hm", ui.Box { gap: 2.0 }) { mut v =>
+                                                v.text("ht", "${ts} · ${words} words", t_st)
+                                                v.text("hs", snip, sub_st)
+                                            }
+                                            v.space()
+                                            v.button_styled("hr", "Restore", pri_st, .RestoreVersion { ver_idx: rev_i })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        v.text("h_missing", "Select a sheet first.", sub_st)
+                    }
+                }
+            }
+            .Autocorrect => {
+                v.col("dict_card", ui.Box { w: .Fixed { pt: 520.0 }, style: card_st, gap: 12.0 }) { mut v =>
+                    v.row("d_head", ui.Box { align: .Center }) { mut v =>
+                        v.text("d_t", "Custom Autocorrect Dictionary", h_st)
+                        v.space()
+                        v.button_styled("d_x", "Cancel", btn_st, .CloseModal)
+                    }
+                    v.text("d_l1", "Ignored words (comma-separated):", sub_st)
+                    v.field(
+                        "ig_in",
+                        "e.g. teste, vida, kwin",
+                        s.ignored_buf,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                        |move val| Msg.IgnoredWordsChanged { value: move val },
+                    )
+                    v.text("d_l2", "Custom replacement (typo = replacement):", sub_st)
+                    v.field(
+                        "fx_in",
+                        "btw = by the way",
+                        s.fixes_buf,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                        |move val| Msg.CustomFixesChanged { value: move val },
+                    )
+                    v.row("d_act", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                        v.button_styled("d_cancel", "Cancel", btn_st, .CloseModal)
+                        v.button_styled("d_save", "Save dictionary", pri_st, .SaveAutocorrectDict)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+pub fn draw_toast(s: AppState, pal: SkinPalette, mut v: ui.View<Msg>) {
+    if s.toast.is_empty() { return }
+    let toast_st = v.style(ui.Style {
+        bg: .Some(pal.ink)
+        color: .Some(pal.paper)
+        radius: 8.0
+        pad: ui.Insets.xy(14.0, 8.0)
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.25
+    })
+    let msg_st = v.style(ui.Style { color: .Some(pal.paper), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let act_st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        color: .Some(ui.Color.srgb(255u8, 250u8, 244u8, 1.0))
+        radius: 5.0
+        pad: ui.Insets.xy(10.0, 4.0)
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+    v.row("toast_bar", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        v.row("toast_pill", ui.Box { w: .Hug, style: toast_st, align: .Center, gap: 10.0 }) { mut v =>
+            v.text("t_msg", s.toast, msg_st)
+            if s.toast_can_undo_bin {
+                v.button_styled("t_undo", "Undo", act_st, .UndoBinDelete)
+            }
+            v.button_styled("t_ok", "×", act_st, .DismissToast)
+        }
+    }
+}

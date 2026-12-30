@@ -1,0 +1,210 @@
+name: Build and Release (Blood)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  WGPU_VERSION: "v29.0.1.1"
+
+jobs:
+  linux:
+    name: Build Linux x86_64 (tar.gz + Arch pkg.tar.zst)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang 19+, Wayland/X11/Font dev libs, and zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-19 lld-19 pkg-config unzip zstd \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev || \
+          sudo apt-get install -y \
+            clang lld pkg-config unzip zstd \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev
+          if command -v clang-19 >/dev/null 2>&1; then
+            echo "BLOOD_CC=$(command -v clang-19)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install wgpu-native v29 into /usr/local
+        run: |
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip" -o /tmp/wgpu.zip
+          mkdir -p /tmp/wgpu
+          unzip -qo /tmp/wgpu.zip -d /tmp/wgpu
+          sudo mkdir -p /usr/local/include /usr/local/lib
+          sudo cp -r /tmp/wgpu/include/webgpu /usr/local/include/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
+          sudo ldconfig
+
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, lint, and test
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood lint
+          blood test
+
+      - name: Build native GPU binary
+        run: |
+          blood build papel.main -o papel-blood
+          ls -lh papel-blood
+
+      - name: Package Linux tarball and Arch .pkg.tar.zst
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.2"; fi
+          mkdir -p dist
+
+          # Portable Linux tarball (binary + bundled libwgpu_native.so + desktop file)
+          mkdir -p stage-tar/papel-blood
+          cp papel-blood stage-tar/papel-blood/
+          cp /usr/local/lib/libwgpu_native.so stage-tar/papel-blood/
+          cp packaging/linux/papel-blood.desktop stage-tar/papel-blood/
+          cat > stage-tar/papel-blood/run.sh <<'EOF'
+          #!/bin/sh
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR:${LD_LIBRARY_PATH:-}"
+          exec "$DIR/papel-blood" "$@"
+          EOF
+          chmod +x stage-tar/papel-blood/run.sh
+          tar -czf "dist/papel-blood-${VER}-linux-x86_64.tar.gz" -C stage-tar papel-blood
+
+          # Arch / CachyOS package (.pkg.tar.zst)
+          mkdir -p pkgroot/usr/bin pkgroot/usr/local/lib pkgroot/usr/share/applications
+          cp papel-blood pkgroot/usr/bin/papel-blood
+          cp /usr/local/lib/libwgpu_native.so pkgroot/usr/local/lib/libwgpu_native.so
+          cp packaging/linux/papel-blood.desktop pkgroot/usr/share/applications/papel-blood.desktop
+          chmod 755 pkgroot/usr/bin/papel-blood pkgroot/usr/local/lib/libwgpu_native.so
+          SIZE=$(du -sb pkgroot | awk '{print $1}')
+          NOW=$(date +%s)
+          cat > pkgroot/.PKGINFO <<EOF
+          pkgname = papel-blood
+          pkgbase = papel-blood
+          pkgver = ${VER}-1
+          pkgdesc = Papel Notepad rebuilt 100% in the Blood programming language (native GPU UI)
+          url = https://github.com/igormuntoreanu/papel-notepad-blood
+          builddate = ${NOW}
+          packager = GitHub Actions <actions@github.com>
+          size = ${SIZE}
+          arch = x86_64
+          depend = wayland
+          depend = libxcb
+          depend = libxkbcommon
+          depend = freetype2
+          depend = harfbuzz
+          depend = fontconfig
+          depend = vulkan-icd-loader
+          EOF
+          (cd pkgroot && tar --zstd -cf "../dist/papel-blood-${VER}-1-x86_64.pkg.tar.zst" .PKGINFO usr)
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+  macos:
+    name: Build macOS arm64 (Metal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, lint, and test
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood lint
+          blood test
+
+      - name: Build native Metal binary and package
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ "$VER" = "main" ] || [ -z "$VER" ]; then VER="0.9.2"; fi
+          blood build papel.main -o papel-blood
+          mkdir -p dist stage-mac/papel-blood
+          cp papel-blood stage-mac/papel-blood/
+          tar -czf "dist/papel-blood-${VER}-macos-arm64.tar.gz" -C stage-mac papel-blood
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: dist/*
+
+  windows:
+    name: Build Windows x86_64 (D3D12)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        shell: pwsh
+        run: |
+          $url = "https://github.com/anomalyco/blood/releases/download/v${env:BLOOD_VERSION}/blood-${env:BLOOD_VERSION}-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\blood.zip"
+          $dest = "$env:LOCALAPPDATA\Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath $dest -Force
+          $binDir = (Get-ChildItem -Path $dest -Recurse -Filter "blood.exe" | Select-Object -First 1).DirectoryName
+          echo $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, lint, test, and build native D3D12 binary
+        shell: pwsh
+        run: |
+          blood --version
+          blood pkg lock
+          blood check
+          blood lint
+          blood test
+          blood build papel.main -o papel-blood.exe
+          $ver = "${env:GITHUB_REF_NAME}" -replace '^v', ''
+          if (-not $ver -or $ver -eq 'main') { $ver = '0.9.2' }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path papel-blood.exe, README.md -DestinationPath "dist\papel-blood-${ver}-windows-x86_64.zip" -Force
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [linux, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create Release and attach assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" release-files/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Papel Blood ${TAG}" \
+            --notes "Native GPU-accelerated Papel Notepad rebuilt 100% in the Blood programming language (v0.0.28). Includes Linux x86_64 (Arch/CachyOS .pkg.tar.zst + portable .tar.gz with bundled wgpu-native), macOS arm64 (Metal), and Windows x86_64 (D3D12)."

@@ -1,0 +1,8 @@
+.blood/
+*.o
+*.a
+papel-blood
+papel-blood.exe
+dist/
+out/
+*.png

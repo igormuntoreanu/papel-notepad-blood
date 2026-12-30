@@ -1,0 +1,355 @@
+namespace papel
+
+// Plain-text list and checklist manipulation (100% parity with Papel Notepad).
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ListKind {
+    Bullet
+    Dot
+    Paren
+    Letter
+    Check
+}
+
+@derive(Copy, Eq, Show)
+pub struct ChecklistStats {
+    pub done: u64
+    pub total: u64
+}
+
+pub struct ParsedListLine {
+    pub indent: str
+    pub kind: ListKind
+    pub level: u64
+    pub checked: bool
+    pub text: str
+}
+
+pub const LIST_INDENT: str = "  "
+pub const MAX_LIST_LEVEL: u64 = 3u64
+
+fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_ascii_lower(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+pub fn leading_indent_len(line: str) -> u64 {
+    let i: u64 = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 32u8 || b == 9u8 {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn list_level(indent: str) -> u64 {
+    let lvl = (indent.len() / 2u64) + 1u64
+    if lvl > MAX_LIST_LEVEL { MAX_LIST_LEVEL } else { lvl }
+}
+
+pub fn list_marker(kind: ListKind, level: u64, num: u64, checked: bool) -> str {
+    match kind {
+        .Check => if checked { "[x] " } else { "[ ] " }
+        .Bullet => match level {
+            1u64 => "• "
+            2u64 => "◦ "
+            _ => "▪ "
+        }
+        .Dot => "${num}. "
+        .Paren => "${num}) "
+        .Letter => {
+            let letters: [str; 26] = [
+                "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+            ]
+            let idx = if num == 0u64 { 0u64 } else { (num - 1u64) % 26u64 }
+            "${letters[idx]}. "
+        }
+    }
+}
+
+/// Parses one line as a list item, or `.None` when it is plain prose.
+pub fn parse_list_line(line: str) -> Option<ParsedListLine> {
+    let ilen = leading_indent_len(line)
+    let indent = line[0..ilen].clone()
+    let body = line[ilen..line.len()]
+    let level = list_level(indent)
+
+    // Checklist: "[ ] " or "[x] " or "[X] " (also bare "[ ]" / "[x]" at end of line)
+    if body.len() >= 3u64 && body.byte(0u64) == 91u8 && body.byte(2u64) == 93u8 {
+        let mid = body.byte(1u64)
+        if mid == 32u8 || mid == 120u8 || mid == 88u8 {
+            let checked = mid == 120u8 || mid == 88u8
+            if body.len() == 3u64 {
+                return .Some(ParsedListLine { indent: move indent, kind: .Check, level, checked, text: "" })
+            }
+            if body.byte(3u64) == 32u8 || body.byte(3u64) == 9u8 {
+                let rest = body[4u64..body.len()].clone()
+                return .Some(ParsedListLine { indent: move indent, kind: .Check, level, checked, text: move rest })
+            }
+        }
+    }
+
+    // Bullets: "• ", "◦ ", "▪ "
+    if body.starts_with("• ") {
+        let rest = body[4u64..body.len()].clone()
+        return .Some(ParsedListLine { indent: move indent, kind: .Bullet, level, checked: false, text: move rest })
+    }
+    if body.starts_with("◦ ") {
+        let rest = body[4u64..body.len()].clone()
+        return .Some(ParsedListLine { indent: move indent, kind: .Bullet, level, checked: false, text: move rest })
+    }
+    if body.starts_with("▪ ") {
+        let rest = body[4u64..body.len()].clone()
+        return .Some(ParsedListLine { indent: move indent, kind: .Bullet, level, checked: false, text: move rest })
+    }
+
+    // Numbered: digits followed by ". " or ") "
+    if body.len() >= 3u64 && is_ascii_digit(body.byte(0u64)) {
+        let p: u64 = 0u64
+        while p < body.len() && (is_ascii_digit(body.byte(p)) || body.byte(p) == 46u8) {
+            p += 1u64
+        }
+        // Dot style: ends with '.' followed by ' '
+        if p >= 2u64 && body.byte(p - 1u64) == 46u8 && p < body.len() && body.byte(p) == 32u8 {
+            let rest = body[(p + 1u64)..body.len()].clone()
+            return .Some(ParsedListLine { indent: move indent, kind: .Dot, level, checked: false, text: move rest })
+        }
+        // Paren style: digits followed by ") "
+        if p >= 1u64 && p + 1u64 < body.len() && body.byte(p) == 41u8 && body.byte(p + 1u64) == 32u8 {
+            let rest = body[(p + 2u64)..body.len()].clone()
+            return .Some(ParsedListLine { indent: move indent, kind: .Paren, level, checked: false, text: move rest })
+        }
+    }
+
+    // Lettered: "a. "
+    if body.len() >= 3u64 && is_ascii_lower(body.byte(0u64)) && body.byte(1u64) == 46u8 && body.byte(2u64) == 32u8 {
+        let rest = body[3u64..body.len()].clone()
+        return .Some(ParsedListLine { indent: move indent, kind: .Letter, level, checked: false, text: move rest })
+    }
+
+    .None
+}
+
+/// Counts `[ ]` / `[x]` checklist items across a sheet's lines.
+pub fn checklist_stats(lines: [str]) -> ChecklistStats {
+    let done: u64 = 0u64
+    let total: u64 = 0u64
+    for line in lines {
+        if parse_list_line(line) is .Some(item) {
+            if item.kind == .Check {
+                total += 1u64
+                if item.checked { done += 1u64 }
+            }
+        }
+    }
+    ChecklistStats { done, total }
+}
+
+/// Flips `[ ]` <-> `[x]` on one line; returns unchanged line if not a checklist line.
+pub fn toggle_check_line(line: str) -> str {
+    if parse_list_line(line) is .Some(item) {
+        if item.kind == .Check {
+            let marker = if item.checked { "[ ] " } else { "[x] " }
+            return "${item.indent}${marker}${item.text}"
+        }
+    }
+    line.clone()
+}
+
+/// Renumbers contiguous numbered/lettered runs while preserving checklist tick state.
+pub fn renumber_lines(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let dot_n: u64 = 0u64
+    let paren_n: u64 = 0u64
+    let letter_n: u64 = 0u64
+    for line in lines {
+        if parse_list_line(line) is .Some(item) {
+            match item.kind {
+                .Dot => {
+                    dot_n += 1u64
+                    paren_n = 0u64
+                    letter_n = 0u64
+                    let m = list_marker(.Dot, item.level, dot_n, false)
+                    out.push("${item.indent}${m}${item.text}")
+                }
+                .Paren => {
+                    paren_n += 1u64
+                    dot_n = 0u64
+                    letter_n = 0u64
+                    let m = list_marker(.Paren, item.level, paren_n, false)
+                    out.push("${item.indent}${m}${item.text}")
+                }
+                .Letter => {
+                    letter_n += 1u64
+                    dot_n = 0u64
+                    paren_n = 0u64
+                    let m = list_marker(.Letter, item.level, letter_n, false)
+                    out.push("${item.indent}${m}${item.text}")
+                }
+                .Bullet => {
+                    dot_n = 0u64
+                    paren_n = 0u64
+                    letter_n = 0u64
+                    let m = list_marker(.Bullet, item.level, 1u64, false)
+                    out.push("${item.indent}${m}${item.text}")
+                }
+                .Check => {
+                    dot_n = 0u64
+                    paren_n = 0u64
+                    letter_n = 0u64
+                    let m = list_marker(.Check, item.level, 1u64, item.checked)
+                    out.push("${item.indent}${m}${item.text}")
+                }
+            }
+        } else {
+            dot_n = 0u64
+            paren_n = 0u64
+            letter_n = 0u64
+            out.push(line.clone())
+        }
+    }
+    move out
+}
+
+/// Applies or toggles a list style on line `line_idx` (scoped so multi-paragraph notes toggle cleanly).
+pub fn apply_list_to_line(lines: [str], line_idx: u64, kind: ListKind) -> Vec<str> {
+    if line_idx >= lines.len() { return lines.to_vec() }
+    let next: Vec<str> = []
+    for i in 0..lines.len() {
+        if i != line_idx {
+            next.push(lines[i].clone())
+        } else {
+            let line = lines[i]
+            if parse_list_line(line) is .Some(item) {
+                if item.kind == kind {
+                    // Toggle off!
+                    next.push("${item.indent}${item.text}")
+                } else {
+                    let m = list_marker(kind, item.level, 1u64, false)
+                    next.push("${item.indent}${m}${item.text}")
+                }
+            } else {
+                let ilen = leading_indent_len(line)
+                let indent = line[0..ilen]
+                let rest = line[ilen..line.len()]
+                let m = list_marker(kind, list_level(indent), 1u64, false)
+                next.push("${indent}${m}${rest}")
+            }
+        }
+    }
+    renumber_lines(next.view_of())
+}
+
+/// Indents (`delta > 0`) or outdents (`delta < 0`) a list line, renumbering the block.
+pub fn indent_list_line(lines: [str], line_idx: u64, outdent: bool) -> Vec<str> {
+    if line_idx >= lines.len() { return lines.to_vec() }
+    let next: Vec<str> = []
+    for i in 0..lines.len() {
+        if i != line_idx {
+            next.push(lines[i].clone())
+        } else {
+            let line = lines[i]
+            if outdent {
+                if line.starts_with(LIST_INDENT) {
+                    next.push(line[2u64..line.len()].clone())
+                } else if line.starts_with("\t") {
+                    next.push(line[1u64..line.len()].clone())
+                } else {
+                    next.push(line.clone())
+                }
+            } else {
+                let lvl = list_level(line[0..leading_indent_len(line)])
+                if lvl < MAX_LIST_LEVEL {
+                    next.push("${LIST_INDENT}${line}")
+                } else {
+                    next.push(line.clone())
+                }
+            }
+        }
+    }
+    renumber_lines(next.view_of())
+}
+
+/// Result of pressing Enter inside a line at byte offset `split_at`.
+pub struct EnterSplit {
+    pub current_line: str
+    pub new_line: Option<str>
+}
+
+/// Splits a line on Enter, continuing lists or outdenting/ending an empty list item.
+pub fn split_line_on_enter(line: str, split_at: u64) -> EnterSplit {
+    let at = line.floor_char_boundary(if split_at > line.len() { line.len() } else { split_at })
+    let left = line[0..at].clone()
+    let right = line[at..line.len()].clone()
+    if parse_list_line(left) is .Some(item) {
+        if item.text.trim().is_empty() && right.trim().is_empty() {
+            // Empty list item: outdent one level, or end the list at level 1.
+            if item.level > 1u64 && item.indent.len() >= 2u64 {
+                let shorter = item.indent[2u64..item.indent.len()]
+                let m = list_marker(item.kind, item.level - 1u64, 1u64, false)
+                return EnterSplit { current_line: "${shorter}${m}", new_line: .None }
+            }
+            return EnterSplit { current_line: "", new_line: .None }
+        }
+        let m = list_marker(item.kind, item.level, 1u64, false)
+        return EnterSplit {
+            current_line: left.clone()
+            new_line: .Some("${item.indent}${m}${right}")
+        }
+    }
+    EnterSplit {
+        current_line: left.clone()
+        new_line: .Some(right.clone())
+    }
+}
+
+/// Moves checked `[x]` items to the bottom of contiguous checklist runs.
+pub fn move_checked_to_bottom(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let is_check = if parse_list_line(lines[i]) is .Some(it) { it.kind == .Check } else { false }
+        if !is_check {
+            out.push(lines[i].clone())
+            i += 1u64
+            continue
+        }
+        let unchecked: Vec<str> = []
+        let checked: Vec<str> = []
+        while i < lines.len() {
+            if parse_list_line(lines[i]) is .Some(it) {
+                if it.kind == .Check {
+                    if it.checked { checked.push(lines[i].clone()) }
+                    else { unchecked.push(lines[i].clone()) }
+                    i += 1u64
+                    continue
+                }
+            }
+            break
+        }
+        for u in unchecked { out.push(u.clone()) }
+        for c in checked { out.push(c.clone()) }
+    }
+    move out
+}
+
+/// Removes checked `[x]` lines while keeping unchecked items and regular prose.
+pub fn clear_checked_lines(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let drop = if parse_list_line(line) is .Some(it) {
+            it.kind == .Check && it.checked
+        } else { false }
+        if !drop { out.push(line.clone()) }
+    }
+    if out.is_empty() { out.push("") }
+    move out
+}

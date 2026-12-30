@@ -1,0 +1,1475 @@
+namespace papel
+
+// Application state, per-line editor documents, undo/redo, and message reducer.
+
+@derive(Copy, Eq, Hash, Show)
+pub enum AppView {
+    Board
+    Focus
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ActiveModal {
+    None
+    Palette
+    Settings
+    Bin
+    History
+    Autocorrect
+}
+
+pub struct EditorLine {
+    pub field: ui.TextField
+    pub style: u8 = STYLE_BODY
+    pub align: u8 = ALIGN_LEFT
+    pub font: u8 = FONT_MONO
+}
+
+pub struct UndoEntry {
+    pub text: str
+    pub styles: Vec<u8>
+    pub aligns: Vec<u8>
+    pub fonts: Vec<u8>
+    pub active_line: u64
+}
+
+pub struct NoteDoc {
+    pub id: str
+    pub title: str
+    pub title_auto: bool = true
+    pub wrap: bool = true
+    pub edited_s: i64 = 0i64
+    pub disk_name: str = ""
+    pub tab: Option<TabColor> = .None
+    pub pinned: bool = false
+    pub dirty: bool = false
+    pub eol: str = "lf"
+    pub lines: Vec<EditorLine> = []
+    pub active_line: u64 = 0u64
+    pub undo: Vec<UndoEntry> = []
+    pub redo: Vec<UndoEntry> = []
+    pub versions: Vec<VersionSnapshot> = []
+}
+
+pub enum Msg {
+    Noop
+    // Navigation & global shortcuts
+    GoBoard
+    OpenNote { id: str }
+    NewNote
+    NewNoteBelow { id: str }
+    DuplicateNote { id: str }
+    DeleteNote { id: str }
+    UndoBinDelete
+    ToggleSide
+    // Header search
+    SearchInput { value: str }
+    SearchSubmit
+    SearchClear
+    // Board controls
+    SetFilter { filter: BoardFilter }
+    SetSort { sort: SortMode }
+    ToggleCardMenu { id: str }
+    StartCardRename { id: str }
+    RenameInput { value: str }
+    CommitRename
+    CancelRename
+    TogglePin { id: str }
+    SetCardTab { id: str, tab: Option<TabColor> }
+    MoveCard { id: str, delta: i64 }
+    // Sheet title & editing
+    StartSheetRename
+    LineChanged { line_idx: u64, change: ui.FieldChange }
+    LineEnter { line_idx: u64 }
+    LineMergeUp { line_idx: u64 }
+    LineFocus { line_idx: u64 }
+    LineMoveFocus { line_idx: u64, delta: i64 }
+    LineToggleCheck { line_idx: u64 }
+    LineTab { line_idx: u64, outdent: bool }
+    // Formatting & lists
+    CycleLineStyle
+    SetLineStyle { style: u8 }
+    CycleLineFont
+    SetLineFont { font: u8 }
+    CycleLineAlign
+    SetLineAlign { align: u8 }
+    ApplyList { kind: ListKind }
+    MoveCheckedBottom
+    ClearChecked
+    InsertDate { eu: bool }
+    // Document actions
+    Undo
+    Redo
+    SaveActive
+    ExportMarkdown
+    SaveAsTemplate
+    CreateFromTemplate { tpl_idx: u64 }
+    ZoomDelta { delta: i64 }
+    ZoomReset
+    // Find & replace
+    ToggleFind
+    CloseFind
+    FindQueryChanged { value: str }
+    ReplaceTextChanged { value: str }
+    ReplaceAllInSheet
+    // Modals & settings
+    OpenModal { modal: ActiveModal }
+    CloseModal
+    PaletteQueryChanged { value: str }
+    PaletteRunFirst
+    SetSkin { skin: SkinId }
+    ToggleExtraSkins
+    ToggleAutocorrect
+    IgnoredWordsChanged { value: str }
+    CustomFixesChanged { value: str }
+    SaveAutocorrectDict
+    RescanFolder
+    ExportZipBackup
+    RestoreFromBin { bin_idx: u64 }
+    PurgeFromBin { bin_idx: u64 }
+    EmptyBin
+    OpenHistoryFor { id: str }
+    RestoreVersion { ver_idx: u64 }
+    DismissToast
+    HandleEscape
+    Quit
+}
+
+pub struct AppState {
+    pub data_dir: str
+    pub folder_path: str
+    pub view: AppView = .Board
+    pub skin: SkinId = .Blood
+    pub show_extra_skins: bool = false
+    pub sort: SortMode = .Recent
+    pub filter: BoardFilter = .All
+    pub zoom_pt: u64 = 15u64
+    pub autocorrect: bool = true
+    pub side_collapsed: bool = false
+    pub notes: Vec<NoteDoc> = []
+    pub active_id: str = ""
+    pub bin: Vec<BinnedNote> = []
+    pub templates: Vec<NoteTemplate> = []
+    pub dict: AutocorrectDict = AutocorrectDict {}
+    pub next_seq: u64 = 1u64
+    pub now_s: i64 = 0i64
+    // Transient UI state
+    pub card_menu_id: str = ""
+    pub renaming_id: str = ""
+    pub rename_buf: str = ""
+    pub search_query: str = ""
+    pub search_active: str = ""
+    pub find_open: bool = false
+    pub find_query: str = ""
+    pub replace_text: str = ""
+    pub modal: ActiveModal = .None
+    pub history_note_id: str = ""
+    pub palette_query: str = ""
+    pub ignored_buf: str = ""
+    pub fixes_buf: str = ""
+    pub toast: str = ""
+    pub toast_can_undo_bin: bool = false
+}
+
+pub fn make_editor_line(text: str, style: u8, align: u8, font: u8) -> EditorLine {
+    let f = ui.TextField {}
+    f.set(text)
+    EditorLine { field: move f, style, align, font }
+}
+
+pub fn note_lines_text(note: NoteDoc) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in note.lines { out.push(l.field.value.clone()) }
+    move out
+}
+
+pub fn note_plain_text(note: NoteDoc) -> str {
+    std.text.join(note_lines_text(note), "\n")
+}
+
+pub fn note_styles_vec(note: NoteDoc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in note.lines { out.push(l.style) }
+    move out
+}
+
+pub fn note_aligns_vec(note: NoteDoc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in note.lines { out.push(l.align) }
+    move out
+}
+
+pub fn note_fonts_vec(note: NoteDoc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in note.lines { out.push(l.font) }
+    move out
+}
+
+pub fn note_to_stored(note: NoteDoc) -> StoredNote {
+    let tab_s = if note.tab is .Some(t) { tab_slug(t) } else { "" }
+    let vers: Vec<VersionSnapshot> = []
+    for v in note.versions {
+        vers.push(VersionSnapshot { at_s: v.at_s, papel_json: v.papel_json.clone() })
+    }
+    StoredNote {
+        id: note.id.clone()
+        title: note.title.clone()
+        title_auto: note.title_auto
+        wrap: note.wrap
+        edited_s: note.edited_s
+        disk_name: note.disk_name.clone()
+        tab: move tab_s
+        pinned: note.pinned
+        eol: note.eol.clone()
+        text: note_plain_text(note)
+        styles: note_styles_vec(note)
+        aligns: note_aligns_vec(note)
+        fonts: note_fonts_vec(note)
+        versions: move vers
+    }
+}
+
+pub fn stored_to_note(st: StoredNote) -> NoteDoc {
+    let raw_lines = split_lines_preserve(st.text)
+    let lines: Vec<EditorLine> = []
+    for i in 0..raw_lines.len() {
+        let s = if i < st.styles.len() { st.styles[i] } else { STYLE_BODY }
+        let a = if i < st.aligns.len() { st.aligns[i] } else { ALIGN_LEFT }
+        let f = if i < st.fonts.len() { st.fonts[i] } else { FONT_MONO }
+        lines.push(make_editor_line(raw_lines[i], s, a, f))
+    }
+    if lines.is_empty() {
+        lines.push(make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO))
+    }
+    let vers: Vec<VersionSnapshot> = []
+    for v in st.versions {
+        vers.push(VersionSnapshot { at_s: v.at_s, papel_json: v.papel_json.clone() })
+    }
+    NoteDoc {
+        id: st.id.clone()
+        title: st.title.clone()
+        title_auto: st.title_auto
+        wrap: st.wrap
+        edited_s: st.edited_s
+        disk_name: st.disk_name.clone()
+        tab: tab_from_slug(st.tab)
+        pinned: st.pinned
+        dirty: false
+        eol: if st.eol.is_empty() { "lf" } else { st.eol.clone() }
+        lines: move lines
+        active_line: 0u64
+        versions: move vers
+    }
+}
+
+pub fn state_to_workspace(s: AppState) -> WorkspaceState {
+    let notes: Vec<StoredNote> = []
+    let order: Vec<str> = []
+    for n in s.notes {
+        order.push(n.id.clone())
+        notes.push(note_to_stored(n))
+    }
+    let bin_out: Vec<BinnedNote> = []
+    for b in s.bin {
+        bin_out.push(BinnedNote {
+            deleted_at_s: b.deleted_at_s
+            note: StoredNote {
+                id: b.note.id.clone()
+                title: b.note.title.clone()
+                title_auto: b.note.title_auto
+                wrap: b.note.wrap
+                edited_s: b.note.edited_s
+                disk_name: b.note.disk_name.clone()
+                tab: b.note.tab.clone()
+                pinned: b.note.pinned
+                eol: b.note.eol.clone()
+                text: b.note.text.clone()
+                styles: b.note.styles.clone()
+                aligns: b.note.aligns.clone()
+                fonts: b.note.fonts.clone()
+                versions: []
+            }
+        })
+    }
+    let tpls: Vec<NoteTemplate> = []
+    for t in s.templates {
+        tpls.push(NoteTemplate { id: t.id.clone(), name: t.name.clone(), text: t.text.clone() })
+    }
+    let ignored: Vec<str> = []
+    for w in s.dict.ignored { ignored.push(w.clone()) }
+    let fixes: Vec<CustomFix> = []
+    for fx in s.dict.fixes {
+        fixes.push(CustomFix { typo: fx.typo.clone(), replacement: fx.replacement.clone() })
+    }
+    WorkspaceState {
+        version: 1u64
+        skin: skin_palette(s.skin).slug
+        sort: sort_slug(s.sort)
+        zoom_pt: s.zoom_pt
+        autocorrect: s.autocorrect
+        side_collapsed: s.side_collapsed
+        folder_path: s.folder_path.clone()
+        order: move order
+        notes: move notes
+        bin: move bin_out
+        templates: move tpls
+        dict: AutocorrectDict { ignored: move ignored, fixes: move fixes }
+    }
+}
+
+pub fn find_note_idx(s: AppState, id: str) -> Option<u64> {
+    for i in 0..s.notes.len() {
+        if s.notes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn active_note_idx(s: AppState) -> Option<u64> {
+    if s.active_id.is_empty() { return .None }
+    find_note_idx(s, s.active_id)
+}
+
+pub fn board_card_keys(s: AppState) -> Vec<BoardCardKey> {
+    let out: Vec<BoardCardKey> = []
+    for i in 0..s.notes.len() {
+        out.push(BoardCardKey {
+            index: i
+            title: s.notes[i].title.clone()
+            edited_s: s.notes[i].edited_s
+            pinned: s.notes[i].pinned
+            tab: s.notes[i].tab
+        })
+    }
+    move out
+}
+
+/// Returns Board indices sorted & filtered by `s.sort` and `s.filter` (and optional search query).
+pub fn filtered_board_indices(s: AppState) -> Vec<u64> {
+    let keys = board_card_keys(s)
+    let ordered = visible_board_indices(keys.view_of(), s.sort, s.filter)
+    let q = s.search_active.trim()
+    if q.is_empty() { return move ordered }
+    let out: Vec<u64> = []
+    for idx in ordered {
+        let n = s.notes[idx]
+        let hits = count_matches_ci(n.title, q) + count_matches_ci(note_plain_text(n), q)
+        if hits > 0u64 { out.push(idx) }
+    }
+    move out
+}
+
+/// Returns all Board indices sorted by `s.sort` (ignoring tab filter) for the Focus sidebar rail.
+pub fn all_sorted_indices(s: AppState) -> Vec<u64> {
+    let keys = board_card_keys(s)
+    visible_board_indices(keys.view_of(), s.sort, .All)
+}
+
+/// Creates a clean initial workspace state (loading persisted state + scanning `~/Notes` `.papel` files).
+pub fn load_initial_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let data_dir = default_data_dir()
+    let folder = default_notes_dir()
+    let now_s = now_unix_s()
+    let state = AppState {
+        data_dir: data_dir.clone()
+        folder_path: folder.clone()
+        now_s
+    }
+    if load_workspace(data_dir) is .Some(ws) {
+        state.skin = skin_from_slug(ws.skin)
+        state.sort = sort_from_slug(ws.sort)
+        state.zoom_pt = if ws.zoom_pt >= 10u64 && ws.zoom_pt <= 40u64 { ws.zoom_pt } else { 15u64 }
+        state.autocorrect = ws.autocorrect
+        state.side_collapsed = ws.side_collapsed
+        if !ws.folder_path.trim().is_empty() {
+            state.folder_path = ws.folder_path.clone()
+        }
+        for st in ws.notes {
+            state.notes.push(stored_to_note(st))
+        }
+        state.bin = move ws.bin
+        state.templates = move ws.templates
+        state.dict = move ws.dict
+        state.next_seq = state.notes.len() + 10u64
+    }
+    // Also merge any `.papel` / `.txt` / `.md` files found in the sync folder not already loaded.
+    merge_folder_into_state(mut state)
+    if state.notes.is_empty() {
+        let welcome = make_welcome_note(now_s)
+        state.notes.push(move welcome)
+        state.next_seq = 2u64
+    }
+    move state
+}
+
+pub fn make_welcome_note(now_s: i64) -> NoteDoc {
+    let lines: Vec<EditorLine> = [
+        make_editor_line("Welcome to Papel (Blood Edition)", STYLE_TITLE, ALIGN_LEFT, FONT_SANS)
+        make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO)
+        make_editor_line("Native GPU-rendered notepad written 100% in Blood.", STYLE_BODY, ALIGN_LEFT, FONT_SANS)
+        make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO)
+        make_editor_line("[x] Zero browser/WebKit overhead — instant native Vulkan/Metal/D3D12 UI", STYLE_BODY, ALIGN_LEFT, FONT_MONO)
+        make_editor_line("[x] Compatible with existing .papel JSON v3 notes in ~/Notes", STYLE_BODY, ALIGN_LEFT, FONT_MONO)
+        make_editor_line("[ ] Press Ctrl+K for Command Palette or Ctrl+N for a new sheet", STYLE_BODY, ALIGN_LEFT, FONT_MONO)
+    ]
+    NoteDoc {
+        id: "welcome-1"
+        title: "Welcome to Papel (Blood Edition)"
+        title_auto: true
+        edited_s: now_s
+        tab: .Some(.Blue)
+        pinned: true
+        lines: move lines
+    }
+}
+
+pub fn merge_folder_into_state(mut s: AppState) needs { std.sys.Fs } {
+    let scanned = scan_folder_notes(s.folder_path, s.now_s)
+    for disk in scanned {
+        let exists = for existing in s.notes {
+            if !existing.disk_name.is_empty() && existing.disk_name == disk.disk_name {
+                break true
+            }
+        } else { false }
+        if !exists {
+            s.next_seq += 1u64
+            let doc = stored_to_note(disk)
+            doc.id = "note-${s.next_seq}"
+            s.notes.push(move doc)
+        }
+    }
+}
+
+fn push_undo_snapshot(mut note: NoteDoc) {
+    let snap = UndoEntry {
+        text: note_plain_text(note)
+        styles: note_styles_vec(note)
+        aligns: note_aligns_vec(note)
+        fonts: note_fonts_vec(note)
+        active_line: note.active_line
+    }
+    note.undo.push(move snap)
+    if note.undo.len() > 64u64 {
+        let trimmed: Vec<UndoEntry> = []
+        for i in 1u64..note.undo.len() {
+            trimmed.push(UndoEntry {
+                text: note.undo[i].text.clone()
+                styles: note.undo[i].styles.clone()
+                aligns: note.undo[i].aligns.clone()
+                fonts: note.undo[i].fonts.clone()
+                active_line: note.undo[i].active_line
+            })
+        }
+        note.undo = move trimmed
+    }
+    note.redo.clear()
+}
+
+fn restore_lines_from_entry(mut note: NoteDoc, entry: UndoEntry) {
+    let raw = split_lines_preserve(entry.text)
+    let next: Vec<EditorLine> = []
+    for i in 0..raw.len() {
+        let st = if i < entry.styles.len() { entry.styles[i] } else { STYLE_BODY }
+        let al = if i < entry.aligns.len() { entry.aligns[i] } else { ALIGN_LEFT }
+        let fn_code = if i < entry.fonts.len() { entry.fonts[i] } else { FONT_MONO }
+        next.push(make_editor_line(raw[i], st, al, fn_code))
+    }
+    if next.is_empty() {
+        next.push(make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO))
+    }
+    note.lines = move next
+    note.active_line = if entry.active_line < note.lines.len() { entry.active_line } else { note.lines.len() - 1u64 }
+}
+
+fn sync_auto_title(mut note: NoteDoc) {
+    if !note.title_auto { return }
+    let texts = note_lines_text(note)
+    if title_from_first_line(texts.view_of()) is .Some(t) {
+        note.title = move t
+    }
+}
+
+fn unique_note_title(s: AppState, base: str, skip_id: str) -> str {
+    let clean = base.trim()
+    let stem = if clean.is_empty() { "Untitled" } else { clean }
+    let candidate = stem.clone()
+    let n: u64 = 2u64
+    loop {
+        let clash = for item in s.notes {
+            if item.id != skip_id && std.text.eq_ignore_ascii_case(item.title, candidate) {
+                break true
+            }
+        } else { false }
+        if !clash { return move candidate }
+        candidate = "${stem} ${n}"
+        n += 1u64
+    }
+}
+
+fn record_version(mut note: NoteDoc, now_s: i64) {
+    let txt = note_plain_text(note)
+    if txt.trim().is_empty() { return }
+    let json = encode_papel_v3(
+        txt,
+        note_styles_vec(note).view_of(),
+        note_aligns_vec(note).view_of(),
+        note_fonts_vec(note).view_of(),
+        note.eol,
+    )
+    if !note.versions.is_empty() {
+        let last_idx = note.versions.len() - 1u64
+        if note.versions[last_idx].papel_json == json { return }
+    }
+    note.versions.push(VersionSnapshot { at_s: now_s, papel_json: move json })
+    if note.versions.len() > 25u64 {
+        let kept: Vec<VersionSnapshot> = []
+        for i in 1u64..note.versions.len() {
+            kept.push(VersionSnapshot {
+                at_s: note.versions[i].at_s
+                papel_json: note.versions[i].papel_json.clone()
+            })
+        }
+        note.versions = move kept
+    }
+}
+
+fn persist_all(s: AppState) needs { std.sys.Fs } {
+    let _ = save_workspace(s.data_dir, state_to_workspace(s))
+}
+
+fn persist_active_note(mut s: AppState) needs { std.sys.Fs } {
+    if active_note_idx(s) is .Some(idx) {
+        let stored = note_to_stored(s.notes[idx])
+        if sync_note_to_folder(s.folder_path, stored) is .Some(disk) {
+            s.notes[idx].disk_name = move disk
+            s.notes[idx].dirty = false
+        }
+    }
+    persist_all(s)
+}
+
+pub fn line_field_id(line_idx: u64) -> ui.Id {
+    ui.key("root").child("body").child("focus").child("sheet").child("page").child("lines").index(line_idx).child("ed")
+}
+
+/// Core message handler (effect-typed: `Fs` + `Clock`, pure when provided `MemFs` + `Clock.Fixed`).
+pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
+    s.now_s = now_unix_s()
+    match move msg {
+        .Noop => {}
+        .GoBoard => {
+            if s.view == .Focus {
+                persist_active_note(mut s)
+            }
+            s.view = .Board
+            s.find_open = false
+            s.card_menu_id = ""
+            s.renaming_id = ""
+        }
+        .OpenNote { id } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                s.active_id = s.notes[idx].id.clone()
+                s.view = .Focus
+                s.card_menu_id = ""
+                s.renaming_id = ""
+                s.modal = .None
+                cmds.focus(line_field_id(s.notes[idx].active_line))
+            }
+        }
+        .NewNote => {
+            s.next_seq += 1u64
+            let id = "note-${s.next_seq}"
+            let title = unique_note_title(s, "Untitled", "")
+            let lines: Vec<EditorLine> = [make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO)]
+            let doc = NoteDoc {
+                id: id.clone()
+                title: move title
+                title_auto: true
+                edited_s: s.now_s
+                dirty: true
+                lines: move lines
+            }
+            s.notes.push(move doc)
+            s.active_id = move id
+            s.filter = .All
+            s.view = .Focus
+            s.modal = .None
+            s.card_menu_id = ""
+            persist_active_note(mut s)
+            cmds.focus(line_field_id(0u64))
+        }
+        .NewNoteBelow { id } => {
+            s.next_seq += 1u64
+            let new_id = "note-${s.next_seq}"
+            let title = unique_note_title(s, "Untitled", "")
+            let lines: Vec<EditorLine> = [make_editor_line("", STYLE_BODY, ALIGN_LEFT, FONT_MONO)]
+            let doc = NoteDoc {
+                id: new_id.clone()
+                title: move title
+                title_auto: true
+                edited_s: s.now_s
+                dirty: true
+                lines: move lines
+            }
+            let at = find_note_idx(s, id) ?? s.notes.len()
+            let next: Vec<NoteDoc> = []
+            let inserted = false
+            for i in 0..s.notes.len() {
+                next.push(stored_to_note(note_to_stored(s.notes[i])))
+                if i == at {
+                    next.push(stored_to_note(note_to_stored(doc)))
+                    inserted = true
+                }
+            }
+            if !inserted { next.push(move doc) }
+            s.notes = move next
+            s.active_id = move new_id
+            s.filter = .All
+            s.view = .Focus
+            s.card_menu_id = ""
+            persist_active_note(mut s)
+            cmds.focus(line_field_id(0u64))
+        }
+        .DuplicateNote { id } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                s.next_seq += 1u64
+                let new_id = "note-${s.next_seq}"
+                let base_title = "${s.notes[idx].title} copy"
+                let title = unique_note_title(s, base_title, "")
+                let stored = note_to_stored(s.notes[idx])
+                stored.id = new_id.clone()
+                stored.title = title.clone()
+                stored.title_auto = false
+                stored.disk_name = ""
+                stored.pinned = false
+                stored.edited_s = s.now_s
+                let copy = stored_to_note(stored)
+                copy.dirty = true
+                s.notes.push(move copy)
+                s.active_id = move new_id
+                s.card_menu_id = ""
+                s.toast = "Duplicated as ${title}"
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .DeleteNote { id } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                let title = s.notes[idx].title.clone()
+                let stored = note_to_stored(s.notes[idx])
+                let next_bin: Vec<BinnedNote> = []
+                next_bin.push(BinnedNote { deleted_at_s: s.now_s, note: move stored })
+                for b in s.bin {
+                    next_bin.push(BinnedNote {
+                        deleted_at_s: b.deleted_at_s
+                        note: StoredNote {
+                            id: b.note.id.clone()
+                            title: b.note.title.clone()
+                            title_auto: b.note.title_auto
+                            wrap: b.note.wrap
+                            edited_s: b.note.edited_s
+                            disk_name: b.note.disk_name.clone()
+                            tab: b.note.tab.clone()
+                            pinned: b.note.pinned
+                            eol: b.note.eol.clone()
+                            text: b.note.text.clone()
+                            styles: b.note.styles.clone()
+                            aligns: b.note.aligns.clone()
+                            fonts: b.note.fonts.clone()
+                            versions: []
+                        }
+                    })
+                }
+                s.bin = move next_bin
+                let remaining: Vec<NoteDoc> = []
+                for i in 0..s.notes.len() {
+                    if i != idx {
+                        remaining.push(stored_to_note(note_to_stored(s.notes[i])))
+                    }
+                }
+                s.notes = move remaining
+                if s.active_id == id {
+                    s.active_id = if s.notes.is_empty() { "" } else { s.notes[0].id.clone() }
+                    s.view = .Board
+                }
+                s.card_menu_id = ""
+                s.toast = "Moved \"${title}\" to Bin"
+                s.toast_can_undo_bin = true
+                persist_all(s)
+            }
+        }
+        .UndoBinDelete => {
+            if !s.bin.is_empty() {
+                let restored = stored_to_note(StoredNote {
+                    id: s.bin[0].note.id.clone()
+                    title: s.bin[0].note.title.clone()
+                    title_auto: s.bin[0].note.title_auto
+                    wrap: s.bin[0].note.wrap
+                    edited_s: s.bin[0].note.edited_s
+                    disk_name: s.bin[0].note.disk_name.clone()
+                    tab: s.bin[0].note.tab.clone()
+                    pinned: s.bin[0].note.pinned
+                    eol: s.bin[0].note.eol.clone()
+                    text: s.bin[0].note.text.clone()
+                    styles: s.bin[0].note.styles.clone()
+                    aligns: s.bin[0].note.aligns.clone()
+                    fonts: s.bin[0].note.fonts.clone()
+                    versions: []
+                })
+                let title = restored.title.clone()
+                s.notes.push(move restored)
+                let rest_bin: Vec<BinnedNote> = []
+                for i in 1u64..s.bin.len() {
+                    rest_bin.push(BinnedNote {
+                        deleted_at_s: s.bin[i].deleted_at_s
+                        note: StoredNote {
+                            id: s.bin[i].note.id.clone()
+                            title: s.bin[i].note.title.clone()
+                            title_auto: s.bin[i].note.title_auto
+                            wrap: s.bin[i].note.wrap
+                            edited_s: s.bin[i].note.edited_s
+                            disk_name: s.bin[i].note.disk_name.clone()
+                            tab: s.bin[i].note.tab.clone()
+                            pinned: s.bin[i].note.pinned
+                            eol: s.bin[i].note.eol.clone()
+                            text: s.bin[i].note.text.clone()
+                            styles: s.bin[i].note.styles.clone()
+                            aligns: s.bin[i].note.aligns.clone()
+                            fonts: s.bin[i].note.fonts.clone()
+                            versions: []
+                        }
+                    })
+                }
+                s.bin = move rest_bin
+                s.toast = "Restored \"${title}\""
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .ToggleSide => {
+            s.side_collapsed = !s.side_collapsed
+            persist_all(s)
+        }
+        .SearchInput { value } => {
+            s.search_query = value.clone()
+            s.search_active = value.trim()
+        }
+        .SearchSubmit => {
+            s.search_active = s.search_query.trim()
+            if !s.search_active.is_empty() {
+                let matches = filtered_board_indices(s)
+                if matches.is_empty() {
+                    s.toast = "No matches for \"${s.search_active}\""
+                    s.toast_can_undo_bin = false
+                } else if s.view == .Board {
+                    s.toast = "${matches.len()} matching sheet(s)"
+                    s.toast_can_undo_bin = false
+                }
+            }
+        }
+        .SearchClear => {
+            s.search_query = ""
+            s.search_active = ""
+        }
+        .SetFilter { filter } => {
+            s.filter = if s.filter == filter { .All } else { filter }
+            s.card_menu_id = ""
+        }
+        .SetSort { sort } => {
+            s.sort = sort
+            persist_all(s)
+        }
+        .ToggleCardMenu { id } => {
+            s.card_menu_id = if s.card_menu_id == id { "" } else { move id }
+        }
+        .StartCardRename { id } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                s.renaming_id = s.notes[idx].id.clone()
+                s.rename_buf = s.notes[idx].title.clone()
+                s.card_menu_id = ""
+            }
+        }
+        .StartSheetRename => {
+            if active_note_idx(s) is .Some(idx) {
+                s.renaming_id = s.notes[idx].id.clone()
+                s.rename_buf = s.notes[idx].title.clone()
+            }
+        }
+        .RenameInput { value } => {
+            s.rename_buf = move value
+        }
+        .CommitRename => {
+            if find_note_idx(s, s.renaming_id) is .Some(idx) {
+                let next_title = unique_note_title(s, s.rename_buf, s.notes[idx].id)
+                s.notes[idx].title = move next_title
+                s.notes[idx].title_auto = false
+                s.notes[idx].edited_s = s.now_s
+                s.notes[idx].dirty = true
+                persist_all(s)
+            }
+            s.renaming_id = ""
+        }
+        .CancelRename => {
+            s.renaming_id = ""
+        }
+        .TogglePin { id } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                s.notes[idx].pinned = !s.notes[idx].pinned
+                s.card_menu_id = ""
+                persist_all(s)
+            }
+        }
+        .SetCardTab { id, tab } => {
+            if find_note_idx(s, id) is .Some(idx) {
+                s.notes[idx].tab = tab
+                s.card_menu_id = ""
+                persist_all(s)
+            }
+        }
+        .MoveCard { id, delta } => {
+            let shown = filtered_board_indices(s)
+            if find_note_idx(s, id) is .Some(from_idx) {
+                let pos_in_shown: Option<u64> = .None
+                for k in 0..shown.len() {
+                    if shown[k] == from_idx { pos_in_shown = .Some(k); break }
+                }
+                if pos_in_shown is .Some(k) {
+                    let target_k_i = k.to_i64() + delta
+                    if target_k_i >= 0i64 && target_k_i.to_u64() < shown.len() {
+                        let to_idx = shown[target_k_i.to_u64()]
+                        if s.notes[from_idx].pinned == s.notes[to_idx].pinned {
+                            let tmp = stored_to_note(note_to_stored(s.notes[from_idx]))
+                            s.notes[from_idx] = stored_to_note(note_to_stored(s.notes[to_idx]))
+                            s.notes[to_idx] = move tmp
+                            persist_all(s)
+                        }
+                    }
+                }
+            }
+            s.card_menu_id = ""
+        }
+        .LineFocus { line_idx } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx < s.notes[idx].lines.len() {
+                    s.notes[idx].active_line = line_idx
+                }
+            }
+        }
+        .LineMoveFocus { line_idx, delta } => {
+            if active_note_idx(s) is .Some(idx) {
+                let target_i = line_idx.to_i64() + delta
+                if target_i >= 0i64 && target_i.to_u64() < s.notes[idx].lines.len() {
+                    let next_l = target_i.to_u64()
+                    s.notes[idx].active_line = next_l
+                    cmds.focus(line_field_id(next_l))
+                }
+            }
+        }
+        .LineChanged { line_idx, change } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx < s.notes[idx].lines.len() {
+                    s.notes[idx].active_line = line_idx
+                    let prev_val = s.notes[idx].lines[line_idx].field.value.clone()
+                    let _ = s.notes[idx].lines[line_idx].field.apply_change(change)
+                    let cur_val = s.notes[idx].lines[line_idx].field.value.clone()
+                    if cur_val != prev_val {
+                        if s.autocorrect && cur_val.len() > prev_val.len() {
+                            let fixed = autocorrect_line(cur_val, s.dict)
+                            if fixed != cur_val {
+                                s.notes[idx].lines[line_idx].field.set(fixed)
+                            }
+                        }
+                        s.notes[idx].dirty = true
+                        s.notes[idx].edited_s = s.now_s
+                        sync_auto_title(mut s.notes[idx])
+                        persist_all(s)
+                    }
+                }
+            }
+        }
+        .LineEnter { line_idx } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let cur_text = s.notes[idx].lines[line_idx].field.value.clone()
+                    let caret = s.notes[idx].lines[line_idx].field.selection.caret
+                    let cur_style = s.notes[idx].lines[line_idx].style
+                    let cur_align = s.notes[idx].lines[line_idx].align
+                    let cur_font = s.notes[idx].lines[line_idx].font
+                    let split = split_line_on_enter(cur_text, caret)
+                    s.notes[idx].lines[line_idx].field.set(split.current_line)
+                    if split.new_line is .Some(new_text) {
+                        let next_lines: Vec<EditorLine> = []
+                        for i in 0..s.notes[idx].lines.len() {
+                            let old = s.notes[idx].lines[i]
+                            next_lines.push(make_editor_line(old.field.value, old.style, old.align, old.font))
+                            if i == line_idx {
+                                next_lines.push(make_editor_line(new_text, cur_style, cur_align, cur_font))
+                            }
+                        }
+                        s.notes[idx].lines = move next_lines
+                        // Renumber any numbered lists cleanly
+                        let raw_texts = note_lines_text(s.notes[idx])
+                        let renum = renumber_lines(raw_texts.view_of())
+                        for i in 0..renum.len() {
+                            if i < s.notes[idx].lines.len() && s.notes[idx].lines[i].field.value != renum[i] {
+                                s.notes[idx].lines[i].field.set(renum[i])
+                            }
+                        }
+                        s.notes[idx].active_line = line_idx + 1u64
+                        cmds.focus(line_field_id(line_idx + 1u64))
+                    }
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    sync_auto_title(mut s.notes[idx])
+                    persist_all(s)
+                }
+            }
+        }
+        .LineMergeUp { line_idx } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx > 0u64 && line_idx < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let prev_idx = line_idx - 1u64
+                    let prev_text = s.notes[idx].lines[prev_idx].field.value.clone()
+                    let cur_text = s.notes[idx].lines[line_idx].field.value.clone()
+                    let join_caret = prev_text.len()
+                    let merged = "${prev_text}${cur_text}"
+                    let next_lines: Vec<EditorLine> = []
+                    for i in 0..s.notes[idx].lines.len() {
+                        if i == prev_idx {
+                            let l = make_editor_line(merged, s.notes[idx].lines[prev_idx].style, s.notes[idx].lines[prev_idx].align, s.notes[idx].lines[prev_idx].font)
+                            l.field.select(join_caret, join_caret)
+                            next_lines.push(move l)
+                        } else if i != line_idx {
+                            let old = s.notes[idx].lines[i]
+                            next_lines.push(make_editor_line(old.field.value, old.style, old.align, old.font))
+                        }
+                    }
+                    s.notes[idx].lines = move next_lines
+                    s.notes[idx].active_line = prev_idx
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    sync_auto_title(mut s.notes[idx])
+                    persist_all(s)
+                    cmds.focus(line_field_id(prev_idx))
+                }
+            }
+        }
+        .LineToggleCheck { line_idx } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let flipped = toggle_check_line(s.notes[idx].lines[line_idx].field.value)
+                    s.notes[idx].lines[line_idx].field.set(flipped)
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    persist_all(s)
+                }
+            }
+        }
+        .LineTab { line_idx, outdent } => {
+            if active_note_idx(s) is .Some(idx) {
+                if line_idx < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let texts = note_lines_text(s.notes[idx])
+                    let updated = indent_list_line(texts.view_of(), line_idx, outdent)
+                    for i in 0..updated.len() {
+                        if i < s.notes[idx].lines.len() {
+                            s.notes[idx].lines[i].field.set(updated[i])
+                        }
+                    }
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    persist_all(s)
+                }
+            }
+        }
+        .CycleLineStyle => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    let cur = s.notes[idx].lines[li].style
+                    let next_st = if cur >= STYLE_SUBHEADING { STYLE_BODY } else { cur + 1u8 }
+                    s.notes[idx].lines[li].style = next_st
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .SetLineStyle { style } => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    s.notes[idx].lines[li].style = style
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .CycleLineFont => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    let cur = s.notes[idx].lines[li].font
+                    s.notes[idx].lines[li].font = if cur >= FONT_SEMIBOLD { FONT_MONO } else { cur + 1u8 }
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .SetLineFont { font } => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    s.notes[idx].lines[li].font = font
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .CycleLineAlign => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    let cur = s.notes[idx].lines[li].align
+                    s.notes[idx].lines[li].align = if cur >= ALIGN_RIGHT { ALIGN_LEFT } else { cur + 1u8 }
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .SetLineAlign { align } => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    s.notes[idx].lines[li].align = align
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .ApplyList { kind } => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let texts = note_lines_text(s.notes[idx])
+                    let updated = apply_list_to_line(texts.view_of(), li, kind)
+                    for i in 0..updated.len() {
+                        if i < s.notes[idx].lines.len() {
+                            s.notes[idx].lines[i].field.set(updated[i])
+                        }
+                    }
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    persist_all(s)
+                    cmds.focus(line_field_id(li))
+                }
+            }
+        }
+        .MoveCheckedBottom => {
+            if active_note_idx(s) is .Some(idx) {
+                push_undo_snapshot(mut s.notes[idx])
+                let texts = note_lines_text(s.notes[idx])
+                let moved = move_checked_to_bottom(texts.view_of())
+                for i in 0..moved.len() {
+                    if i < s.notes[idx].lines.len() {
+                        s.notes[idx].lines[i].field.set(moved[i])
+                    }
+                }
+                s.notes[idx].dirty = true
+                s.toast = "Moved checked items to bottom"
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .ClearChecked => {
+            if active_note_idx(s) is .Some(idx) {
+                push_undo_snapshot(mut s.notes[idx])
+                let texts = note_lines_text(s.notes[idx])
+                let cleared = clear_checked_lines(texts.view_of())
+                let next: Vec<EditorLine> = []
+                for line in cleared {
+                    next.push(make_editor_line(line, STYLE_BODY, ALIGN_LEFT, FONT_MONO))
+                }
+                s.notes[idx].lines = move next
+                if s.notes[idx].active_line >= s.notes[idx].lines.len() {
+                    s.notes[idx].active_line = s.notes[idx].lines.len() - 1u64
+                }
+                s.notes[idx].dirty = true
+                s.toast = "Cleared checked items"
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .InsertDate { eu } => {
+            if active_note_idx(s) is .Some(idx) {
+                let li = s.notes[idx].active_line
+                if li < s.notes[idx].lines.len() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let stamp = format_date_stamp(s.now_s, eu)
+                    let cur = s.notes[idx].lines[li].field.value.clone()
+                    let next_txt = if cur.is_empty() || cur.ends_with(" ") {
+                        "${cur}${stamp}"
+                    } else {
+                        "${cur} ${stamp}"
+                    }
+                    s.notes[idx].lines[li].field.set(next_txt)
+                    s.notes[idx].dirty = true
+                    s.notes[idx].edited_s = s.now_s
+                    persist_all(s)
+                }
+            }
+        }
+        .Undo => {
+            if active_note_idx(s) is .Some(idx) {
+                let popped: Option<UndoEntry> = try { .Some(s.notes[idx].undo.pop()?) } catch { NotFound => .None }
+                if popped is .Some(prev_snap) {
+                    let cur = UndoEntry {
+                        text: note_plain_text(s.notes[idx])
+                        styles: note_styles_vec(s.notes[idx])
+                        aligns: note_aligns_vec(s.notes[idx])
+                        fonts: note_fonts_vec(s.notes[idx])
+                        active_line: s.notes[idx].active_line
+                    }
+                    s.notes[idx].redo.push(move cur)
+                    restore_lines_from_entry(mut s.notes[idx], prev_snap)
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .Redo => {
+            if active_note_idx(s) is .Some(idx) {
+                let popped: Option<UndoEntry> = try { .Some(s.notes[idx].redo.pop()?) } catch { NotFound => .None }
+                if popped is .Some(next_snap) {
+                    let cur = UndoEntry {
+                        text: note_plain_text(s.notes[idx])
+                        styles: note_styles_vec(s.notes[idx])
+                        aligns: note_aligns_vec(s.notes[idx])
+                        fonts: note_fonts_vec(s.notes[idx])
+                        active_line: s.notes[idx].active_line
+                    }
+                    s.notes[idx].undo.push(move cur)
+                    restore_lines_from_entry(mut s.notes[idx], next_snap)
+                    s.notes[idx].dirty = true
+                    persist_all(s)
+                }
+            }
+        }
+        .SaveActive => {
+            if active_note_idx(s) is .Some(idx) {
+                record_version(mut s.notes[idx], s.now_s)
+                persist_active_note(mut s)
+                let fname = s.notes[idx].disk_name.clone()
+                s.toast = if fname.is_empty() { "Saved sheet" } else { "Saved ${fname}" }
+                s.toast_can_undo_bin = false
+            }
+        }
+        .ExportMarkdown => {
+            if active_note_idx(s) is .Some(idx) {
+                let stored = note_to_stored(s.notes[idx])
+                if export_note_markdown_file(s.folder_path, stored) is .Some(path) {
+                    s.toast = "Exported ${path}"
+                } else {
+                    s.toast = "Could not export Markdown"
+                }
+                s.toast_can_undo_bin = false
+            }
+        }
+        .SaveAsTemplate => {
+            if active_note_idx(s) is .Some(idx) {
+                let name = s.notes[idx].title.clone()
+                let text = note_plain_text(s.notes[idx])
+                let next_tpls: Vec<NoteTemplate> = []
+                s.next_seq += 1u64
+                next_tpls.push(NoteTemplate { id: "tpl-${s.next_seq}", name: name.clone(), text: move text })
+                for t in s.templates {
+                    if t.name != name && next_tpls.len() < 12u64 {
+                        next_tpls.push(NoteTemplate { id: t.id.clone(), name: t.name.clone(), text: t.text.clone() })
+                    }
+                }
+                s.templates = move next_tpls
+                s.toast = "Saved \"${name}\" as template"
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .CreateFromTemplate { tpl_idx } => {
+            if tpl_idx < s.templates.len() {
+                let tpl_name = s.templates[tpl_idx].name.clone()
+                let tpl_text = s.templates[tpl_idx].text.clone()
+                s.next_seq += 1u64
+                let id = "note-${s.next_seq}"
+                let title = unique_note_title(s, tpl_name, "")
+                let stored = StoredNote {
+                    id: id.clone()
+                    title: move title
+                    title_auto: false
+                    edited_s: s.now_s
+                    text: move tpl_text
+                }
+                let doc = stored_to_note(stored)
+                doc.dirty = true
+                s.notes.push(move doc)
+                s.active_id = move id
+                s.filter = .All
+                s.view = .Focus
+                s.modal = .None
+                s.toast = "Created from template \"${tpl_name}\""
+                s.toast_can_undo_bin = false
+                persist_active_note(mut s)
+                cmds.focus(line_field_id(0u64))
+            }
+        }
+        .ZoomDelta { delta } => {
+            let next_i = s.zoom_pt.to_i64() + delta
+            let clamped = if next_i < 10i64 { 10u64 } else if next_i > 40i64 { 40u64 } else { next_i.to_u64() }
+            s.zoom_pt = clamped
+            persist_all(s)
+        }
+        .ZoomReset => {
+            s.zoom_pt = 15u64
+            persist_all(s)
+        }
+        .ToggleFind => {
+            s.find_open = !s.find_open
+        }
+        .CloseFind => {
+            s.find_open = false
+        }
+        .FindQueryChanged { value } => {
+            s.find_query = move value
+        }
+        .ReplaceTextChanged { value } => {
+            s.replace_text = move value
+        }
+        .ReplaceAllInSheet => {
+            if active_note_idx(s) is .Some(idx) {
+                if !s.find_query.is_empty() {
+                    push_undo_snapshot(mut s.notes[idx])
+                    let total: u64 = 0u64
+                    for i in 0..s.notes[idx].lines.len() {
+                        let (next_txt, n) = replace_all_ci(s.notes[idx].lines[i].field.value, s.find_query, s.replace_text, false)
+                        if n > 0u64 {
+                            s.notes[idx].lines[i].field.set(next_txt)
+                            total += n
+                        }
+                    }
+                    if total > 0u64 {
+                        s.notes[idx].dirty = true
+                        s.notes[idx].edited_s = s.now_s
+                        persist_all(s)
+                    }
+                    s.toast = if total > 0u64 { "Replaced ${total} match(es)" } else { "No matches" }
+                    s.toast_can_undo_bin = false
+                }
+            }
+        }
+        .OpenModal { modal } => {
+            if modal == .Autocorrect {
+                s.ignored_buf = std.text.join(s.dict.ignored.clone(), ", ")
+                let rows: Vec<str> = []
+                for fx in s.dict.fixes { rows.push("${fx.typo} = ${fx.replacement}") }
+                s.fixes_buf = std.text.join(rows, "\n")
+            }
+            if modal == .Palette {
+                s.palette_query = ""
+            }
+            s.modal = modal
+            s.card_menu_id = ""
+        }
+        .CloseModal => {
+            s.modal = .None
+        }
+        .PaletteQueryChanged { value } => {
+            s.palette_query = move value
+        }
+        .PaletteRunFirst => {
+            // Executed by view/palette selection; kept for Enter shortcut.
+            s.modal = .None
+        }
+        .SetSkin { skin } => {
+            s.skin = skin
+            persist_all(s)
+        }
+        .ToggleExtraSkins => {
+            s.show_extra_skins = !s.show_extra_skins
+        }
+        .ToggleAutocorrect => {
+            s.autocorrect = !s.autocorrect
+            persist_all(s)
+        }
+        .IgnoredWordsChanged { value } => {
+            s.ignored_buf = move value
+        }
+        .CustomFixesChanged { value } => {
+            s.fixes_buf = move value
+        }
+        .SaveAutocorrectDict => {
+            s.dict = parse_autocorrect_inputs(s.ignored_buf, s.fixes_buf)
+            s.modal = .None
+            s.toast = "Saved custom autocorrect dictionary"
+            s.toast_can_undo_bin = false
+            persist_all(s)
+        }
+        .RescanFolder => {
+            let before = s.notes.len()
+            merge_folder_into_state(mut s)
+            let added = s.notes.len() - before
+            s.toast = "Synced ${s.folder_path} (+${added} new)"
+            s.toast_can_undo_bin = false
+            persist_all(s)
+        }
+        .ExportZipBackup => {
+            let ws = state_to_workspace(s)
+            if export_backup_zip_file(s.folder_path, ws, s.now_s) is .Some(path) {
+                s.toast = "Exported backup ${path}"
+            } else {
+                s.toast = "Could not write ZIP backup"
+            }
+            s.toast_can_undo_bin = false
+        }
+        .RestoreFromBin { bin_idx } => {
+            if bin_idx < s.bin.len() {
+                let entry = StoredNote {
+                    id: s.bin[bin_idx].note.id.clone()
+                    title: s.bin[bin_idx].note.title.clone()
+                    title_auto: s.bin[bin_idx].note.title_auto
+                    wrap: s.bin[bin_idx].note.wrap
+                    edited_s: s.bin[bin_idx].note.edited_s
+                    disk_name: s.bin[bin_idx].note.disk_name.clone()
+                    tab: s.bin[bin_idx].note.tab.clone()
+                    pinned: s.bin[bin_idx].note.pinned
+                    eol: s.bin[bin_idx].note.eol.clone()
+                    text: s.bin[bin_idx].note.text.clone()
+                    styles: s.bin[bin_idx].note.styles.clone()
+                    aligns: s.bin[bin_idx].note.aligns.clone()
+                    fonts: s.bin[bin_idx].note.fonts.clone()
+                    versions: []
+                }
+                let title = entry.title.clone()
+                s.notes.push(stored_to_note(entry))
+                let rest: Vec<BinnedNote> = []
+                for i in 0..s.bin.len() {
+                    if i != bin_idx {
+                        rest.push(BinnedNote {
+                            deleted_at_s: s.bin[i].deleted_at_s
+                            note: StoredNote {
+                                id: s.bin[i].note.id.clone()
+                                title: s.bin[i].note.title.clone()
+                                title_auto: s.bin[i].note.title_auto
+                                wrap: s.bin[i].note.wrap
+                                edited_s: s.bin[i].note.edited_s
+                                disk_name: s.bin[i].note.disk_name.clone()
+                                tab: s.bin[i].note.tab.clone()
+                                pinned: s.bin[i].note.pinned
+                                eol: s.bin[i].note.eol.clone()
+                                text: s.bin[i].note.text.clone()
+                                styles: s.bin[i].note.styles.clone()
+                                aligns: s.bin[i].note.aligns.clone()
+                                fonts: s.bin[i].note.fonts.clone()
+                                versions: []
+                            }
+                        })
+                    }
+                }
+                s.bin = move rest
+                s.toast = "Restored \"${title}\""
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .PurgeFromBin { bin_idx } => {
+            if bin_idx < s.bin.len() {
+                let rest: Vec<BinnedNote> = []
+                for i in 0..s.bin.len() {
+                    if i != bin_idx {
+                        rest.push(BinnedNote {
+                            deleted_at_s: s.bin[i].deleted_at_s
+                            note: StoredNote {
+                                id: s.bin[i].note.id.clone()
+                                title: s.bin[i].note.title.clone()
+                                title_auto: s.bin[i].note.title_auto
+                                wrap: s.bin[i].note.wrap
+                                edited_s: s.bin[i].note.edited_s
+                                disk_name: s.bin[i].note.disk_name.clone()
+                                tab: s.bin[i].note.tab.clone()
+                                pinned: s.bin[i].note.pinned
+                                eol: s.bin[i].note.eol.clone()
+                                text: s.bin[i].note.text.clone()
+                                styles: s.bin[i].note.styles.clone()
+                                aligns: s.bin[i].note.aligns.clone()
+                                fonts: s.bin[i].note.fonts.clone()
+                                versions: []
+                            }
+                        })
+                    }
+                }
+                s.bin = move rest
+                s.toast = "Deleted sheet permanently"
+                s.toast_can_undo_bin = false
+                persist_all(s)
+            }
+        }
+        .EmptyBin => {
+            s.bin.clear()
+            s.modal = .None
+            s.toast = "Bin emptied"
+            s.toast_can_undo_bin = false
+            persist_all(s)
+        }
+        .OpenHistoryFor { id } => {
+            s.history_note_id = move id
+            s.modal = .History
+            s.card_menu_id = ""
+        }
+        .RestoreVersion { ver_idx } => {
+            if find_note_idx(s, s.history_note_id) is .Some(idx) {
+                if ver_idx < s.notes[idx].versions.len() {
+                    let snap_json = s.notes[idx].versions[ver_idx].papel_json.clone()
+                    record_version(mut s.notes[idx], s.now_s)
+                    if decode_papel_v3(snap_json) is .Some(dec) {
+                        let entry = UndoEntry {
+                            text: move dec.text
+                            styles: move dec.styles
+                            aligns: move dec.aligns
+                            fonts: move dec.fonts
+                            active_line: 0u64
+                        }
+                        restore_lines_from_entry(mut s.notes[idx], entry)
+                        s.notes[idx].dirty = true
+                        s.active_id = s.notes[idx].id.clone()
+                        s.view = .Focus
+                        s.modal = .None
+                        s.toast = "Version restored"
+                        s.toast_can_undo_bin = false
+                        persist_all(s)
+                    }
+                }
+            }
+        }
+        .DismissToast => {
+            s.toast = ""
+            s.toast_can_undo_bin = false
+        }
+        .HandleEscape => {
+            if !s.renaming_id.is_empty() {
+                s.renaming_id = ""
+            } else if s.modal != .None {
+                s.modal = .None
+            } else if !s.card_menu_id.is_empty() {
+                s.card_menu_id = ""
+            } else if s.find_open {
+                s.find_open = false
+            } else if s.view == .Focus {
+                persist_active_note(mut s)
+                s.view = .Board
+            }
+        }
+        .Quit => {
+            persist_all(s)
+            cmds.quit()
+        }
+    }
+}

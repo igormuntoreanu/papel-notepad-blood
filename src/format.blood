@@ -1,0 +1,359 @@
+namespace papel
+
+// `.papel` JSON v3 codec, Markdown export, ZIP backup export, titles, and timestamps.
+
+/// Per-line paragraph style codes matching Papel v3 `.papel` format.
+/// 0 = Body, 1 = Title, 2 = Subtitle, 3 = Heading, 4 = Subheading.
+pub const STYLE_BODY: u8 = 0u8
+pub const STYLE_TITLE: u8 = 1u8
+pub const STYLE_SUBTITLE: u8 = 2u8
+pub const STYLE_HEADING: u8 = 3u8
+pub const STYLE_SUBHEADING: u8 = 4u8
+
+/// Per-line alignment codes: 0 = Left, 1 = Center, 2 = Right.
+pub const ALIGN_LEFT: u8 = 0u8
+pub const ALIGN_CENTER: u8 = 1u8
+pub const ALIGN_RIGHT: u8 = 2u8
+
+/// Per-line font codes: 0 = Mono (default), 1 = Sans, 2 = Semibold.
+pub const FONT_MONO: u8 = 0u8
+pub const FONT_SANS: u8 = 1u8
+pub const FONT_SEMIBOLD: u8 = 2u8
+
+@derive(std.Json)
+pub struct PapelBlockJson {
+    pub r#type: str = "text"
+    pub text: str = ""
+    @std.Json(omit_empty)
+    pub aligns: Vec<u8> = []
+    @std.Json(omit_empty)
+    pub styles: Vec<u8> = []
+    @std.Json(omit_empty)
+    pub fonts: Vec<u8> = []
+}
+
+@derive(std.Json)
+pub struct PapelFileJson {
+    pub format: str = "papel"
+    pub version: u64 = 3u64
+    pub eol: str = "lf"
+    pub encoding: str = "utf-8"
+    pub blocks: Vec<PapelBlockJson> = []
+}
+
+@derive(std.Json)
+pub struct VersionSnapshot {
+    pub at_s: i64 = 0i64
+    pub papel_json: str = ""
+}
+
+@derive(std.Json)
+pub struct NoteTemplate {
+    pub id: str
+    pub name: str
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct StoredNote {
+    pub id: str
+    pub title: str
+    pub title_auto: bool = true
+    pub wrap: bool = true
+    pub edited_s: i64 = 0i64
+    pub disk_name: str = ""
+    pub tab: str = ""
+    pub pinned: bool = false
+    pub eol: str = "lf"
+    pub text: str = ""
+    pub styles: Vec<u8> = []
+    pub aligns: Vec<u8> = []
+    pub fonts: Vec<u8> = []
+    pub versions: Vec<VersionSnapshot> = []
+}
+
+@derive(std.Json)
+pub struct BinnedNote {
+    pub deleted_at_s: i64 = 0i64
+    pub note: StoredNote
+}
+
+@derive(std.Json)
+pub struct WorkspaceState {
+    pub version: u64 = 1u64
+    pub skin: str = "blood"
+    pub sort: str = "recent"
+    pub zoom_pt: u64 = 15u64
+    pub autocorrect: bool = true
+    pub side_collapsed: bool = false
+    pub folder_path: str = ""
+    pub order: Vec<str> = []
+    pub notes: Vec<StoredNote> = []
+    pub bin: Vec<BinnedNote> = []
+    pub templates: Vec<NoteTemplate> = []
+    pub dict: AutocorrectDict = AutocorrectDict {}
+}
+
+pub fn encode_papel_v3(text: str, styles: [u8], aligns: [u8], fonts: [u8], eol: str) -> str {
+    let has_s = for s in styles { if s != 0u8 { break true } } else { false }
+    let has_a = for a in aligns { if a != 0u8 { break true } } else { false }
+    let has_f = for f in fonts { if f != 0u8 { break true } } else { false }
+    let blk = PapelBlockJson {
+        r#type: "text"
+        text: text.clone()
+        aligns: if has_a { aligns.to_vec() } else { [] }
+        styles: if has_s { styles.to_vec() } else { [] }
+        fonts: if has_f { fonts.to_vec() } else { [] }
+    }
+    let blocks: Vec<PapelBlockJson> = []
+    blocks.push(move blk)
+    let file = PapelFileJson {
+        format: "papel"
+        version: 3u64
+        eol: if eol == "crlf" { "crlf" } else { "lf" }
+        encoding: "utf-8"
+        blocks: move blocks
+    }
+    std.json.encode(file)
+}
+
+pub struct DecodedPapel {
+    pub text: str
+    pub styles: Vec<u8>
+    pub aligns: Vec<u8>
+    pub fonts: Vec<u8>
+    pub eol: str
+}
+
+/// Decodes a `.papel` / `.quire` v3 JSON document (combining all text blocks cleanly).
+pub fn decode_papel_v3(raw: str) -> Option<DecodedPapel> {
+    let parsed = std.json.decode<PapelFileJson>(raw) catch { std.json.Bad { .. } => return .None }
+    if parsed.blocks.is_empty() {
+        return .Some(DecodedPapel { text: "", styles: [], aligns: [], fonts: [], eol: move parsed.eol })
+    }
+    let parts: Vec<str> = []
+    let styles: Vec<u8> = []
+    let aligns: Vec<u8> = []
+    let fonts: Vec<u8> = []
+    for blk in parsed.blocks {
+        if blk.r#type == "text" || blk.r#type.is_empty() {
+            parts.push(blk.text.clone())
+            let line_count = split_lines_preserve(blk.text).len()
+            for i in 0..line_count {
+                styles.push(if i < blk.styles.len() { blk.styles[i] } else { 0u8 })
+                aligns.push(if i < blk.aligns.len() { blk.aligns[i] } else { 0u8 })
+                fonts.push(if i < blk.fonts.len() { blk.fonts[i] } else { 0u8 })
+            }
+        }
+    }
+    let joined = std.text.join(parts, "\n")
+    .Some(DecodedPapel {
+        text: move joined
+        styles: move styles
+        aligns: move aligns
+        fonts: move fonts
+        eol: move parsed.eol
+    })
+}
+
+/// Splits text on `\n`, always returning at least 1 line (preserving trailing empty lines).
+pub fn split_lines_preserve(text: str) -> Vec<str> {
+    let clean = text.replace("\r\n", "\n")
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < clean.len() {
+        if clean.byte(i) == 10u8 {
+            out.push(clean[start..i].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out.push(clean[start..clean.len()].clone())
+    move out
+}
+
+/// Exports a note to clean GitHub-Flavored Markdown.
+pub fn export_markdown(title: str, lines: [str], styles: [u8]) -> str {
+    let out: Vec<str> = []
+    let t = title.trim()
+    if !t.is_empty() {
+        out.push("# ${t}")
+        out.push("")
+    }
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if parse_list_line(line) is .Some(item) {
+            if item.kind == .Check {
+                let mark = if item.checked { "x" } else { " " }
+                out.push("${item.indent}- [${mark}] ${item.text}")
+                continue
+            }
+        }
+        let st = if i < styles.len() { styles[i] } else { 0u8 }
+        if !line.trim().is_empty() {
+            if st == STYLE_TITLE { out.push("# ${line}"); continue }
+            if st == STYLE_SUBTITLE { out.push("## ${line}"); continue }
+            if st == STYLE_HEADING { out.push("### ${line}"); continue }
+            if st == STYLE_SUBHEADING { out.push("#### ${line}"); continue }
+        }
+        out.push(line.clone())
+    }
+    let body = std.text.join(out, "\n")
+    "${body}\n"
+}
+
+/// Builds an in-memory ZIP backup archive containing every note as `.papel` plus `workspace.json`.
+pub fn build_backup_zip(ws: WorkspaceState) -> Vec<u8> fails { zip.Error } {
+    let archive = zip.Archive.new()
+    let ws_json = std.json.encode(ws)
+    archive.put("papel-workspace.json", std.bytes.of_str(ws_json).view_of(), .Deflated)?
+    for n in ws.notes {
+        let fname = safe_filename(n.title, "papel")
+        let content = encode_papel_v3(n.text, n.styles.view_of(), n.aligns.view_of(), n.fonts.view_of(), n.eol)
+        archive.put("notes/${fname}", std.bytes.of_str(content).view_of(), .Deflated)?
+    }
+    archive.to_bytes()
+}
+
+/// Sanitises a title into a safe `<stem>.<ext>` filename.
+pub fn safe_filename(title: str, ext: str) -> str {
+    let trimmed = title.trim()
+    let raw = if trimmed.is_empty() { "Untitled" } else { trimmed }
+    let buf = std.bytes.Bytes.new()
+    let count: u64 = 0u64
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let bad = b == 47u8 || b == 92u8 || b == 58u8 || b == 42u8 || b == 63u8 || b == 34u8 || b == 60u8 || b == 62u8 || b == 124u8 || b < 32u8
+        if bad {
+            buf.push_byte(32u8)
+        } else {
+            buf.push_byte(b)
+        }
+        count += 1u64
+        if count >= 80u64 { break }
+    }
+    let stem = (buf.to_str() catch { std.Malformed { .. } => "Untitled" }).trim()
+    let final_stem = if stem.is_empty() { "Untitled" } else { stem }
+    "${final_stem}.${ext}"
+}
+
+/// Derives an automatic title (up to 60 chars) from the first non-empty line.
+pub fn title_from_first_line(lines: [str]) -> Option<str> {
+    for line in lines {
+        let t = line.trim()
+        if !t.is_empty() {
+            if t.len() <= 60u64 { return .Some(move t) }
+            let cut = t.floor_char_boundary(60u64)
+            return .Some(t[0..cut].trim())
+        }
+    }
+    .None
+}
+
+/// Truncates a string cleanly with an ellipsis for single-line Board card slots (never overflows!).
+pub fn ellipsize(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    if max_bytes <= 3u64 { return "…" }
+    let cut = s.floor_char_boundary(max_bytes - 3u64)
+    "${s[0..cut]}…"
+}
+
+/// Counts whitespace-separated words across a slice of lines.
+pub fn word_count(lines: [str]) -> u64 {
+    let total: u64 = 0u64
+    for line in lines {
+        let in_word = false
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            let space = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+            if space {
+                in_word = false
+            } else if !in_word {
+                in_word = true
+                total += 1u64
+            }
+        }
+    }
+    total
+}
+
+/// Counts total characters (bytes) across lines including newlines.
+pub fn char_count(lines: [str]) -> u64 {
+    let total: u64 = 0u64
+    for i in 0..lines.len() {
+        total += lines[i].len()
+        if i + 1u64 < lines.len() { total += 1u64 }
+    }
+    total
+}
+
+/// Builds a short multi-line card preview (up to 6 lines, each ellipsized).
+pub fn card_preview(lines: [str], max_lines: u64) -> str {
+    let out: Vec<str> = []
+    let shown: u64 = 0u64
+    for line in lines {
+        if shown == 0u64 && line.trim().is_empty() { continue }
+        out.push(ellipsize(line, 44u64))
+        shown += 1u64
+        if shown >= max_lines { break }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Human-readable relative timestamp (`Just now`, `5 min ago`, `2 h ago`, `Yesterday`, `3 days ago`).
+pub fn relative_time(edited_s: i64, now_s: i64) -> str {
+    let diff = if now_s > edited_s { now_s - edited_s } else { 0i64 }
+    if diff < 45i64 { return "Just now" }
+    let mins = diff / 60i64
+    if mins < 60i64 { return "${mins} min ago" }
+    let hrs = mins / 60i64
+    if hrs < 24i64 { return "${hrs} h ago" }
+    let days = hrs / 24i64
+    if days == 1i64 { return "Yesterday" }
+    "${days} days ago"
+}
+
+/// Extracts a short snippet and word count from a `.papel` JSON version snapshot.
+pub fn version_preview(papel_json: str) -> (str, u64) {
+    if decode_papel_v3(papel_json) is .Some(dec) {
+        let lines = split_lines_preserve(dec.text)
+        let words = word_count(lines.view_of())
+        let flat = dec.text.replace("\n", " ").trim()
+        if flat.is_empty() { return ("Empty sheet", 0u64) }
+        return (ellipsize(flat, 72u64), words)
+    }
+    ("Saved snapshot", 0u64)
+}
+
+/// Formats a Unix seconds timestamp as ISO `YYYY-MM-DD HH:MM` or EU `DD/MM/YYYY HH:MM`.
+pub fn format_date_stamp(unix_s: i64, eu_style: bool) -> str {
+    // Civil date from Unix days (Howard Hinnant algorithm — exact for all Gregorian dates)
+    let secs_day: i64 = 86400i64
+    let z = (unix_s / secs_day) + 719468i64
+    let rem = unix_s % secs_day
+    let rem_pos = if rem < 0i64 { rem + secs_day } else { rem }
+    let hour = rem_pos / 3600i64
+    let minute = (rem_pos % 3600i64) / 60i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = mp + (if mp < 10i64 { 3i64 } else { -9i64 })
+    let yr = y + (if m <= 2i64 { 1i64 } else { 0i64 })
+    let mm = if m < 10i64 { "0${m}" } else { "${m}" }
+    let dd = if d < 10i64 { "0${d}" } else { "${d}" }
+    let hh = if hour < 10i64 { "0${hour}" } else { "${hour}" }
+    let mi = if minute < 10i64 { "0${minute}" } else { "${minute}" }
+    if eu_style {
+        return "${dd}/${mm}/${yr} ${hh}:${mi}"
+    }
+    "${yr}-${mm}-${dd} ${hh}:${mi}"
+}
+
+pub fn now_unix_s() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000i64
+}
