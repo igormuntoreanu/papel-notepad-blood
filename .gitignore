@@ -6,3 +6,4 @@ papel-blood.exe
 dist/
 out/
 *.png
+!packaging/icons/*.png
